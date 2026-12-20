@@ -1,55 +1,37 @@
 {
-  "_comment": "These are hard numeric limits. Claude's reasoning/thesis step may NEVER override these values. Any proposed trade that violates a rule here must be rejected before it reaches review_equity_order, with no exceptions regardless of how strong the thesis sounds.",
-
-  "account_number": "YOUR_ACCOUNT_NUMBER_HERE",
-
+  "_comment": "Codex + Bybit, public market data only. Edit the local .friestrader copy. All quote amounts, including legacy *_usd script arguments, are USDT. A trading day is a UTC calendar day.",
   "execution": {
     "mode": "dry_run",
-    "note": "mode must be manually changed from 'dry_run' to 'live' by the human. Claude must never change this value itself, and must refuse to place live orders while mode is 'dry_run'.",
-    "dry_run_min_cycles_before_live": 10
+    "note": "Keep dry_run for Codex A/B and shared rules. Only the separate auto command with auto.json and .env.trading can submit orders.",
+    "category": "spot",
+    "quote_coin": "USDT"
   },
-
   "universe": {
-    "watchlist_name": "YOUR_WATCHLIST_NAME_HERE",
-    "watchlist_max_candidates": 25,
-    "supplementary_scan_id": "YOUR_SCAN_ID_HERE",
-    "supplementary_scan_max_candidates": 5,
-    "supplementary_scan_note": "Robinhood scan -- define whatever screening conditions you like (relative volume, market cap, RSI, etc.) via the Robinhood MCP's create_scan tool, then paste its scan_id here. Additive to watchlist_max_candidates, not shared with it -- the watchlist's own slots are never crowded out by scan results.",
-
-    "min_avg_daily_volume": 1000000,
-    "min_market_cap_usd": 2000000000,
-    "max_market_cap_usd": 50000000000,
-
-    "penny_stock_filter_enabled": true,
-    "penny_stock_price_threshold_usd": 5.00,
-
-    "leveraged_etf_filter_enabled": true,
-    "inverse_etf_filter_enabled": true,
-
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT"
+    ],
+    "min_turnover_24h_usdt": 1000000,
     "trend_filter_enabled": true,
     "trend_filter_lookback_trading_days": 200
   },
-
   "signal_thresholds": {
     "_comment": "A Step-1 candidate qualifies for a Phase A news search + thesis (i.e. counts as a 'notable signal') if it meets ANY ONE of these three, computed from data already pulled in Steps 1-2 (no extra API calls). This is a mechanical gate, not a judgment call. Currently-held positions are exempt and always get a thesis regardless of these thresholds.",
-    "price_move_60d_pct": 0.10,
+    "price_move_60d_pct": 0.1,
     "volume_spike_multiple": 2.0,
     "pct_from_52wk_extreme": 0.03
   },
-
   "cadence": {
     "news_search_budget_per_cycle": 30
   },
-
   "position_sizing": {
-    "max_position_pct_of_account": 0.20,
+    "max_position_pct_of_account": 0.2,
     "max_concurrent_positions": 4,
-    "min_cash_buffer_pct": 0.10,
-    "min_top_up_usd": 5.00,
-    "min_top_up_pct_of_target": 0.10,
-    "min_top_up_note": "A top-up only fires if the computed buy amount clears max($1.00 broker minimum, min_top_up_usd, min_top_up_pct_of_target x target_size for that candidate's conviction tier). Below that, skip without calling review_equity_order -- a top-up smaller than this doesn't move the position meaningfully, and letting headroom shrink toward zero every cycle otherwise generates a long tail of dust-sized orders as the position converges on target. Applies to top-ups only, never to new-entry sizing."
+    "min_cash_buffer_pct": 0.1,
+    "min_top_up_usd": 5.0,
+    "min_top_up_pct_of_target": 0.1,
+    "min_top_up_note": "Top-ups must reach the largest of 1 USDT, min_top_up_usd and the configured fraction of the target. All previews also check the instrument's current minimum amount."
   },
-
   "stop_loss": {
     "mode": "volatility_scaled",
     "hard_stop_pct": 0.07,
@@ -58,63 +40,52 @@
     "min_stop_pct": 0.05,
     "max_stop_pct": 0.15,
     "fallback_stop_pct": 0.07,
-    "note": "mode is 'fixed' or 'volatility_scaled' -- toggle only. 'fixed' uses the flat hard_stop_pct for every symbol. 'volatility_scaled': stop_pct per symbol = clamp(volatility_stdev_multiplier * stdev of daily close-to-close returns over volatility_lookback_trading_days, min_stop_pct, max_stop_pct), recomputed fresh from get_equity_historicals each cycle; falls back to fallback_stop_pct if historicals are unavailable or the symbol has fewer than 10 daily bars. Every open position must have this stop checked on every cycle, independent of any new thesis about the stock. A good new narrative does not cancel a stop-loss."
+    "note": "Use completed UTC daily closes for volatility. After the first simulated take-profit tier, use the high since the local holding's entry. A check runs only when Phase B runs."
   },
-
   "take_profit": {
     "tiers": [
-      {"gain_pct": 0.15, "sell_fraction_of_position": 0.25},
-      {"gain_pct": 0.30, "sell_fraction_of_position": 0.25},
-      {"gain_pct": 0.50, "sell_fraction_of_position": 0.25}
+      {
+        "gain_pct": 0.15,
+        "sell_fraction_of_position": 0.25
+      },
+      {
+        "gain_pct": 0.3,
+        "sell_fraction_of_position": 0.25
+      },
+      {
+        "gain_pct": 0.5,
+        "sell_fraction_of_position": 0.25
+      }
     ],
-    "note": "Tiered partial take-profit, not a single full-exit threshold. Every open position must have this checked on every cycle, independent of any new thesis about the stock — this account is short-term oriented, not buy-and-hold. A good new narrative does not cancel a take-profit tier any more than it cancels a stop-loss. Each tier fires once (per holding period, i.e. since the position last closed to zero) when gain first reaches it, selling sell_fraction_of_position of the position's quantity at that moment — see PHASE_B_TASK.md Step 5 for the exact mechanics. After all three tiers have fired, the remaining quantity is held long indefinitely; only the stop-loss still applies to it. See sell_reentry_lock for re-entry lock behavior."
+    "note": "Each tier uses the quantity remaining after any lower tier in the same run. The paper snapshot is never updated by a preview."
   },
-
   "conviction_trim": {
     "enabled": true,
     "overweight_trigger_pct": 0.25,
     "min_overweight_conviction_cycles": 3,
     "note": "Trims a held position to its conviction-tier target once conviction has been 'low' or 'medium' (i.e. not 'high') for min_overweight_conviction_cycles consecutive cycles and the overage exceeds overweight_trigger_pct -- see scripts/conviction_trim.py. See sell_reentry_lock for re-entry lock behavior."
   },
-
   "sell_reentry_lock": {
     "gain_close_max_trading_days": 10,
-    "note": "Applies to every sell reason: a loss-closed sell locks re-entry until price drops below the sale price; a gain-closed sell locks until price drops below the sale price or gain_close_max_trading_days trading days pass, whichever comes first. See scripts/entry_gate.py."
+    "note": "A simulated preview never counts as a sale. The re-entry rule requires a verified prior sale, which is absent in the default snapshot."
   },
-
   "loss_limits": {
     "daily_loss_limit_pct_of_account": 0.05,
-    "weekly_loss_limit_pct_of_account": 0.10
+    "weekly_loss_limit_pct_of_account": 0.1
   },
-
-  "wash_sale_avoidance": {
-    "enabled": true,
-    "note": "Toggle only -- set enabled to false to turn this guard off entirely; no other change needed. IRS wash-sale rule applies per taxpayer across ALL accounts, not per account, so this checks linked_accounts, not just account_number. Blocks BUYS only (new entries and top-ups) -- never blocks a stop_loss/take_profit/exit_existing sell, since risk management must never bend to a tax outcome; those sells are instead logged with a wash-sale flag if one applies, for the human's own tax tracking. This cannot prevent a wash sale caused by a purchase made LATER in another linked account after an agentic-account sell -- those accounts are outside this pipeline's control; only the human can avoid that side.",
-    "lookback_window_days": 30,
-    "linked_accounts": ["YOUR_ACCOUNT_NUMBER_HERE", "YOUR_OTHER_ACCOUNT_NUMBER_HERE"]
-  },
-
   "entry_price_gap": {
     "max_pct": 0.03,
-    "note": "Hard ceiling on buys -- a gap this large skips the buy this cycle even if the thesis still reads fine, same principle as a stop-loss. Never applies to sells. Checked in Phase B Step 4 (price-based staleness check), before Step 5's risk enforcement -- not part of the execution.mode live-order gate."
+    "note": "Phase B Step 7 rejects a buy preview when the fresh ask exceeds the thesis price by more than this fraction. Never applies to sells."
   },
-
   "entry_extension": {
     "enabled": true,
     "lookback_trading_days": 20,
-    "max_extension_pct": 0.10,
-    "note": "Hard ceiling on buys -- skips the buy this cycle if current_price is more than max_extension_pct above its own lookback_trading_days-day moving average, same principle as entry_price_gap. Never applies to sells."
+    "max_extension_pct": 0.1,
+    "note": "Skip buys more than the configured fraction above the mean of completed UTC daily closes."
   },
-
-  "earnings_blackout": {
-    "enabled": true,
-    "blackout_trading_days": 5,
-    "note": "Skips new entries and top-ups when the symbol's next earnings report is within blackout_trading_days trading days (0 = today), so fresh money isn't put on a binary event. Also skips a buy if earnings were reported after the thesis was written. Never applies to sells."
-  },
-
   "early_exit_guard": {
     "enabled": true,
     "window_trading_days": 5,
-    "note": "Within window_trading_days of a holding period's opening buy, an exit_existing sell requires a new_fact_date after the entry thesis's date -- a thesis can't reverse on facts it already had. Never blocks stop_loss/take_profit/conviction_trim."
+    "note": "Within this many UTC days of entry_date, a thesis-driven exit requires a new fact after entry_date. Independent risk checks always run."
   }
 }

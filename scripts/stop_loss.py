@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # Part of FriesTrader (https://github.com/YizhiSong/FriesTrader)
 # Copyright (c) 2026 Yizhi Song, MIT License -- see LICENSE
-"""Compute the stop-loss reference price, stop_pct, and trigger decision
-for one position, per risk_rules.json/PHASE_B_TASK.md Step 5.
-
-Sample standard deviation (ddof=1) is used for the volatility_scaled stdev,
-the standard convention for a sample of daily returns (matches Excel
-STDEV/pandas .std() default).
-"""
-import argparse
+"""计算持仓的止损参考价、止损比例和触发结果。波动率模式使用日收益率的样本标准差。
+比例按小数填写，价格序列用英文逗号分隔。"""
 import json
 import statistics
 import sys
+
+if __package__:
+    from .terminal import TerminalParser
+else:
+    # Isolated scripts (-I) cannot import siblings from sys.path.
+    from pathlib import Path
+    from runpy import run_path
+    TerminalParser = run_path(str(Path(__file__).resolve().with_name("terminal.py")))["TerminalParser"]
 
 
 def parse_float_list(s):
@@ -21,37 +23,26 @@ def parse_float_list(s):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--average-cost", type=float, required=True)
-    p.add_argument("--current-price", type=float, required=True)
-    p.add_argument("--mode", choices=["fixed", "volatility_scaled"], required=True)
-
-    p.add_argument("--hard-stop-pct", type=float,
-                    help="required when --mode fixed")
-
-    p.add_argument("--volatility-multiplier", type=float,
-                    help="required when --mode volatility_scaled")
-    p.add_argument("--min-stop-pct", type=float,
-                    help="required when --mode volatility_scaled")
-    p.add_argument("--max-stop-pct", type=float,
-                    help="required when --mode volatility_scaled")
-    p.add_argument("--fallback-stop-pct", type=float,
-                    help="required when --mode volatility_scaled")
-    p.add_argument("--min-bars", type=int, default=10,
-                    help="minimum usable daily-close bars before falling back (default 10)")
-    p.add_argument("--daily-closes", type=parse_float_list, default=[],
-                    help="split-adjusted daily closes, oldest first, non-interpolated bars only, "
-                         "up to and including yesterday. Only needed when mode=volatility_scaled "
-                         "and drawdown is positive.")
-
+    p = TerminalParser(description=__doc__)
+    p.add_argument("--average-cost", type=float, required=True, metavar="价格", help="持仓平均成本")
+    p.add_argument("--current-price", type=float, required=True, metavar="价格", help="当前价格")
+    p.add_argument("--mode", choices=["fixed", "volatility_scaled"], required=True,
+                   help="选择固定止损或按波动率调整止损")
+    p.add_argument("--hard-stop-pct", type=float, metavar="比例", help="固定模式必填的止损比例")
+    p.add_argument("--volatility-multiplier", type=float, metavar="倍数", help="波动率模式必填的标准差倍数")
+    p.add_argument("--min-stop-pct", type=float, metavar="比例", help="波动率模式必填的止损比例下限")
+    p.add_argument("--max-stop-pct", type=float, metavar="比例", help="波动率模式必填的止损比例上限")
+    p.add_argument("--fallback-stop-pct", type=float, metavar="比例",
+                   help="波动率模式必填，历史数据不足时采用的止损比例")
+    p.add_argument("--min-bars", type=int, default=10, metavar="天数", help="计算波动率所需的最少日线数，默认 10")
+    p.add_argument("--daily-closes", type=parse_float_list, default=[], metavar="收盘价序列",
+                   help="波动率模式出现回撤时使用，按时间升序填写截至昨天的复权收盘价，不插值")
     p.add_argument("--take-profit-tier-fired", action="store_true",
-                    help="set if any take-profit tier has fired this holding period")
-    p.add_argument("--daily-highs", type=parse_float_list, default=[],
-                    help="daily high_price bars from the holding period's entry date through "
-                         "yesterday. Required when --take-profit-tier-fired is set.")
-    p.add_argument("--trailing-high-since", default=None,
-                    help="entry date of the current holding period, passed through for logging")
-
+                   help="本次持仓期间已触发过止盈档位")
+    p.add_argument("--daily-highs", type=parse_float_list, default=[], metavar="最高价序列",
+                   help="开仓日至昨天的每日最高价，已触发止盈时必填")
+    p.add_argument("--trailing-high-since", default=None, metavar="日期",
+                   help="本次持仓的开仓日期，仅供记录")
     args = p.parse_args()
 
     if args.mode == "fixed" and args.hard_stop_pct is None:

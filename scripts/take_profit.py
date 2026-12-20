@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # Part of FriesTrader (https://github.com/YizhiSong/FriesTrader)
 # Copyright (c) 2026 Yizhi Song, MIT License -- see LICENSE
-"""Compute tiered take-profit firing for one position, per
-risk_rules.json/PHASE_B_TASK.md Step 5.
-
-Tiers are evaluated in ascending gain_pct order; a tier already fired
-this holding period is skipped, and a tier whose gain_pct is now met is
-fired against the position's quantity as it stands after any earlier
-tier fired in this same cycle has already reduced it.
-"""
-import argparse
+"""按收益率从低到高检查止盈档位，跳过本次持仓已触发的档位。
+同一轮触发多档时，每档均按上次卖出后的剩余数量计算。"""
 import json
 import sys
+
+if __package__:
+    from .terminal import TerminalParser
+else:
+    # Isolated scripts (-I) cannot import siblings from sys.path.
+    from pathlib import Path
+    from runpy import run_path
+    TerminalParser = run_path(str(Path(__file__).resolve().with_name("terminal.py")))["TerminalParser"]
 
 
 def parse_tiers(s):
@@ -30,17 +31,14 @@ def parse_float_set(s):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--average-cost", type=float, required=True)
-    p.add_argument("--current-price", type=float, required=True)
-    p.add_argument("--quantity", type=float, required=True,
-                    help="position quantity as it stands right now, before this cycle's tiers are evaluated")
-    p.add_argument("--tiers", type=parse_tiers, required=True,
-                    help="risk_rules.json take_profit.tiers as gain_pct:sell_fraction pairs, "
-                         "e.g. '0.15:0.25,0.30:0.25,0.50:0.25'")
-    p.add_argument("--already-fired", type=parse_float_set, default=set(),
-                    help="comma-separated gain_pct values already fired this holding period "
-                         "(from a trade_log.jsonl lookup), e.g. '0.15'")
+    p = TerminalParser(description=__doc__)
+    p.add_argument("--average-cost", type=float, required=True, metavar="价格", help="持仓平均成本")
+    p.add_argument("--current-price", type=float, required=True, metavar="价格", help="当前价格")
+    p.add_argument("--quantity", type=float, required=True, metavar="数量", help="本轮计算前的持仓数量")
+    p.add_argument("--tiers", type=parse_tiers, required=True, metavar="档位",
+                   help="每档用英文冒号分隔收益率和卖出比例，如 0.15:0.25,0.30:0.25,0.50:0.25")
+    p.add_argument("--already-fired", type=parse_float_set, default=set(), metavar="收益率",
+                   help="本次持仓已触发的各档收益率，用英文逗号分隔，如 0.15,0.30")
     args = p.parse_args()
 
     if args.average_cost <= 0:

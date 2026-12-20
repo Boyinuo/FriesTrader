@@ -1,24 +1,29 @@
 #!/usr/bin/env python3
-"""Compute conviction-trim firing for one held position, per
-risk_rules.json/PHASE_B_TASK.md Step 5.
-"""
-import argparse
+"""按持仓信心等级和连续超配轮数，计算单笔持仓是否需要减仓及拟减仓金额。"""
 import json
 import sys
 
+if __package__:
+    from .terminal import TerminalParser
+else:
+    # Isolated scripts (-I) cannot import siblings from sys.path.
+    from pathlib import Path
+    from runpy import run_path
+    TerminalParser = run_path(str(Path(__file__).resolve().with_name("terminal.py")))["TerminalParser"]
+
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--conviction", required=True, choices=["low", "medium", "high"])
-    p.add_argument("--current-position-value", type=float, required=True)
-    p.add_argument("--target-size", type=float, required=True)
-    p.add_argument("--overweight-trigger-pct", type=float, required=True)
-    p.add_argument("--prior-consecutive-overweight-cycles", type=int, required=True,
-                    help="count of consecutive prior risk_check cycles (most recent first, not "
-                         "including this one) where conviction was 'low' or 'medium' AND "
-                         "current_position_value exceeded target_size by more than "
-                         "overweight_trigger_pct, from a trade_log.jsonl lookup")
-    p.add_argument("--min-overweight-conviction-cycles", type=int, required=True)
+    p = TerminalParser(description=__doc__)
+    p.add_argument("--conviction", required=True, choices=["low", "medium", "high"],
+                   help="当前信心等级，依次为低、中、高")
+    p.add_argument("--current-position-value", type=float, required=True, metavar="金额", help="当前持仓市值（USDT）")
+    p.add_argument("--target-size", type=float, required=True, metavar="金额", help="目标持仓市值（USDT）")
+    p.add_argument("--overweight-trigger-pct", type=float, required=True, metavar="比例",
+                   help="持仓超过目标的比例阈值，按小数填写")
+    p.add_argument("--prior-consecutive-overweight-cycles", type=int, required=True, metavar="轮数",
+                   help="从交易日志倒推，信心为低或中且超出阈值的连续轮数，不含本轮")
+    p.add_argument("--min-overweight-conviction-cycles", type=int, required=True, metavar="轮数",
+                   help="触发减仓所需的最少连续轮数")
     args = p.parse_args()
 
     if args.target_size <= 0:

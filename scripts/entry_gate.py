@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Single buy/top-up gate for one candidate, combining every independent
-per-symbol condition that can block a buy: entry_price_gap, entry_extension,
-wash_sale_avoidance (buy-side guard), the sell re-entry lock,
-earnings_blackout, and earnings_since_thesis. Does NOT
-cover position_sizing.py's slot/cash allocation, which is a joint decision
-across all of a cycle's candidates, not a per-symbol one.
-"""
-import argparse
+"""检查单个候选交易对能否开仓或加仓。依次核对入场价格、卖出后买回限制和财报日期。
+持仓名额与资金由 position_sizing.py 统一分配。日期按 YYYY-MM-DD 填写，比例按小数填写。"""
 import datetime
 import json
 import sys
+
+if __package__:
+    from .terminal import TerminalParser
+else:
+    # Isolated scripts (-I) cannot import siblings from sys.path.
+    from pathlib import Path
+    from runpy import run_path
+    TerminalParser = run_path(str(Path(__file__).resolve().with_name("terminal.py")))["TerminalParser"]
 
 
 def parse_date(s):
@@ -17,44 +19,38 @@ def parse_date(s):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--fresh-ask", type=float, required=True)
-
-    p.add_argument("--thesis-price", type=float, required=True)
-    p.add_argument("--entry-price-gap-max-pct", type=float, required=True)
-
-    p.add_argument("--daily-closes", required=True,
-                    help="comma-separated closes for the extension moving average")
-    p.add_argument("--max-extension-pct", type=float, required=True)
-
-    p.add_argument("--wash-sale-enabled", action="store_true")
-    p.add_argument("--wash-sale-lookback-days", type=int, default=0)
-    p.add_argument("--loss-sale-dates", default="",
-                    help="comma-separated ISO dates of this symbol's realized-loss "
-                         "closing sales across all linked accounts")
-    p.add_argument("--today", required=True, type=parse_date)
-
+    p = TerminalParser(description=__doc__)
+    p.add_argument("--fresh-ask", type=float, required=True, metavar="价格", help="最新卖一价")
+    p.add_argument("--thesis-price", type=float, required=True, metavar="价格", help="提案时的参考价格")
+    p.add_argument("--entry-price-gap-max-pct", type=float, required=True, metavar="比例",
+                   help="卖一价高于提案价的比例上限")
+    p.add_argument("--daily-closes", required=True, metavar="收盘价序列",
+                   help="计算均线所用的每日收盘价，用英文逗号分隔")
+    p.add_argument("--max-extension-pct", type=float, required=True, metavar="比例",
+                   help="卖一价高于均线的比例上限")
+    p.add_argument("--wash-sale-enabled", action="store_true", help="检查近期亏损卖出后的买回限制")
+    p.add_argument("--wash-sale-lookback-days", type=int, default=0, metavar="天数", help="回查亏损卖出记录的天数")
+    p.add_argument("--loss-sale-dates", default="", metavar="日期列表",
+                   help="所有关联账户中该交易对的亏损卖出日期，用英文逗号分隔")
+    p.add_argument("--today", required=True, type=parse_date, metavar="日期", help="本轮检查日期")
     p.add_argument("--last-sell-reason",
-                    choices=["stop_loss", "take_profit", "conviction_trim", "exit_existing"])
-    p.add_argument("--last-sell-price", type=float)
-    p.add_argument("--last-sell-date", type=parse_date)
+                   choices=["stop_loss", "take_profit", "conviction_trim", "exit_existing"],
+                   help="上次卖出原因，依次为止损、止盈、信心调整减仓、退出持仓")
+    p.add_argument("--last-sell-price", type=float, metavar="价格", help="上次卖出价格")
+    p.add_argument("--last-sell-date", type=parse_date, metavar="日期", help="上次卖出日期")
     p.add_argument("--last-sell-was-gain", choices=["true", "false"],
-                    help="required with --last-sell-reason: did that sale close above "
-                         "average cost (gain -- time-bound lock) or below it (loss -- "
-                         "indefinite lock)?")
-    p.add_argument("--reentry-lock-max-trading-days", type=int)
-    p.add_argument("--trading-days-since-sell", type=int)
-
-    p.add_argument("--earnings-blackout-trading-days", type=int,
-                    help="earnings_blackout.blackout_trading_days; omit if disabled")
-    p.add_argument("--trading-days-until-earnings", type=int,
-                    help="trading days from today to the next unreported earnings date "
-                         "(0 = today); omit if none scheduled")
-
-    p.add_argument("--thesis-date", help="candidate's proposal_date; omit if earnings_blackout disabled")
-    p.add_argument("--last-report-date", help="report.date of the latest reported earnings; omit if none")
-    p.add_argument("--last-report-timing", choices=["am", "pm"], help="report.timing of that report; omit if unknown")
-
+                   help="指定卖出原因时必填，盈利选 true，亏损选 false")
+    p.add_argument("--reentry-lock-max-trading-days", type=int, metavar="天数",
+                   help="盈利卖出后限制买回的最长交易日数")
+    p.add_argument("--trading-days-since-sell", type=int, metavar="天数", help="上次卖出后经过的交易日数")
+    p.add_argument("--earnings-blackout-trading-days", type=int, metavar="天数",
+                   help="财报发布前禁止买入的交易日数，不启用时省略")
+    p.add_argument("--trading-days-until-earnings", type=int, metavar="天数",
+                   help="距下一份财报的交易日数，今天发布填 0，未安排时省略")
+    p.add_argument("--thesis-date", metavar="日期", help="提案日期，未启用财报限制时省略")
+    p.add_argument("--last-report-date", metavar="日期", help="最近一次财报发布日期，无记录时省略")
+    p.add_argument("--last-report-timing", choices=["am", "pm"],
+                   help="最近一次财报发布时段，盘前填 am，盘后填 pm，未知时省略")
     args = p.parse_args()
     result = {}
 

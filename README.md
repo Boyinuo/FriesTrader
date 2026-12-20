@@ -1,417 +1,188 @@
-# FriesTrader
+# FriesTrader · Codex + Bybit
 
-![License](https://img.shields.io/github/license/YizhiSong/FriesTrader)
-![GitHub stars](https://img.shields.io/github/stars/YizhiSong/FriesTrader)
+使用 [Codex CLI](https://developers.openai.com/codex/noninteractive) 和
+[bybit-exchange/trading-mcp](https://github.com/bybit-exchange/trading-mcp)
+研究 Bybit **现货（`spot`）和 USDT 永续合约（`linear`）**。永续合约涵盖加密货币、美股和商品。相同代码的现货和永续会分开校验。除永续专用的 `paper` 和默认列出两个市场的 `watchlist` 外，未指定市场时使用现货。
 
-An AI trading agent built to run cheap and fully on its own, trading real
-orders on [Robinhood](https://robinhood.com) using its
-[Agentic Trading MCP server](https://robinhood.com/us/en/agentic-trading/).
-Once set up, it's able to run unattended on its own schedule every
-weekday, no manual triggering needed, and the actual safety mechanism is
-mechanical, auditable risk rules, not the model's judgment. Two short
-scheduled Claude Code sessions a day screen stocks, write out their
-reasoning, and (only under a narrow, explicit gate) place real trades,
-without a team of specialized sub-agents burning tokens on every
-decision. Because it's just two lean sessions instead of a multi-agent
-pipeline, it runs comfortably on a Claude Pro subscription (as low as
-$200/year on the annual plan), no Claude Max or metered API spend
-required.
+**默认使用 Bybit Demo 模拟盘，`auto` 默认只预览，不下单。** `auto --submit demo` 使用虚拟资金，`auto --submit mainnet` 使用真实资金，均须单独配置并启用。公开行情、研究和回测无需密钥。A、B 保持 `dry_run`，独立于自动交易。
 
-This is a template/framework extracted from a real, live deployment.
-Adapt it, don't just run it blind — read "What this does and doesn't
-solve" below before pointing it at real money.
+| 市场 | 公开行情示例 | Bybit 类别 |
+| --- | --- | --- |
+| 加密货币现货 | `python friestrader.py quote --market spot --symbols BTCUSDT` | `spot` |
+| USDT 永续 | `python friestrader.py quote --market linear --symbols ETHUSDT ANTUSDT CLUSDT XAUUSDT` | `linear` |
 
-> If you build on this, a star, a fork, or a link back to this repo is
-> always appreciated.
+运行 `python friestrader.py init` 初始化或升级。运行 `python friestrader.py auto --market linear` 可按永续配置预览订单。行情命令 `quote` 和余额命令 `balance` 默认选用 `demo`，可加 `--network mainnet`。研究、`paper` 和在线回测沿用主网公开行情。`demo` 子命令和 `backtest --demo` 仍是离线示例，不连接 Bybit 模拟账户。**持有 ANTUSDT 永续合约不代表持有 ANT 股票。**
 
-## Why this is safer than it sounds
+运行 `python friestrader.py watchlist` 可离线查看各市场的自选、实际白名单和开关。`auto.json` 的 `"symbols": []` 表示跟随同一市场 `risk_rules.json` 的全部自选。填写非空数组则只允许指定标的。暂停自动交易请设置 `"enabled": false`。
 
-"Fully autonomous" and "trading real money" together should make you
-nervous. Here's what actually stands between a thesis and an order:
+终端使用简体中文，默认给标签和关键数值上色。`自选` 为亮青色，`自动交易白名单` 为亮黄色。可用余额和盈利用绿色，钱包余额与订单金额用黄色，账户总权益与价格用青色，冻结金额与数量用紫色，借款与亏损用红色。余额表里的零值和缺失值用灰色区分，缺失值显示为 `—`。买入和做多用绿色，卖出和做空用红色。
 
-- **Every trade passes through mechanical rules the LLM cannot
-  override** — position sizing, stop-loss, take-profit, loss limits, a
-  wash-sale guard, each computed by a small stdlib-only Python script in
-  `scripts/` rather than the model doing arithmetic in prose. Same
-  inputs always produce the same numbers, and a good story never cancels
-  a stop-loss.
-- **New deployments start in `dry_run` and stay there** for a minimum
-  number of cycles (`dry_run_min_cycles_before_live`) before a live
-  order is even possible, so you can watch it screen and reason before
-  it touches real money.
-- **Only you can flip `execution.mode` to `"live"`** — the agent is
-  explicitly barred from ever changing this itself, and refuses to
-  place live orders while `dry_run`.
-- **Every decision is logged, approved or rejected** — `trade_log.jsonl`
-  is append-only, so you can check whether the reasoning is actually
-  sound, not just trust it.
+重定向到文件或管道时默认输出纯文本。PowerShell 中可用 `$env:NO_COLOR = "1"` 关闭颜色，用 `Remove-Item Env:NO_COLOR` 恢复自动检测。需要强制显示颜色时，可在未设置 `NO_COLOR` 的情况下使用 `$env:FORCE_COLOR = "1"`。JSON、CSV、账本和 MCP 通信保留原字段与枚举，不写入终端颜色。
 
-## Requirements
+| 想做什么 | 命令 | 需要交易密钥 |
+| --- | --- | --- |
+| 离线体验日线回测与中文报告 | `python friestrader.py backtest --demo` | 否 |
+| 用 Bybit 主网公开日线回测 | `python friestrader.py backtest --start 2025-01-01 --end 2025-12-31 --symbols BTCUSDT ETHUSDT` | 否 |
+| 预览今天的日线策略 | 先运行 `python friestrader.py init`，再运行 `python friestrader.py auto` | 否 |
+| 只读检查模拟盘永续持仓、挂单与杠杆 | `python friestrader.py auto --market linear --check-positions demo` | 是 |
+| 批量同步白名单内空仓合约的模拟盘杠杆 | `python friestrader.py auto --market linear --sync-leverage demo`（会修改模拟账户设置，不下单） | 是 |
+| 持续运行 Demo 模拟交易 | `python friestrader.py auto --market linear --submit demo --continuous`（现货将 `linear` 换成 `spot`） | 是 |
+| Demo 模拟下单、主网实盘或核对未决订单 | 见[现货交易指南](TRADING.md#自动下单)和[永续合约指南](PERPETUALS.md) | 是 |
 
-- A [Robinhood](https://robinhood.com) account with
-  [Agentic Trading](https://robinhood.com/us/en/agentic-trading/) enabled,
-  connected via Robinhood's own MCP server.
-- [Claude Code](https://claude.com/claude-code), on a Pro subscription or
-  higher.
-- A GitHub account, to host your own copy of this repo — only needed
-  for the cloud-hosted deployment (see "How it works" below for the
-  cloud vs. local tradeoff).
+`--continuous` 仅支持 `--submit demo`，与 `--daily` 互斥。启动后立即检查，随后每 5 分钟用已收盘日线和最新价格复查，满足条件会提交模拟订单。按 Ctrl+C 停止，不会自动平仓。轮询无法保证止损成交。
 
-## How it works
+现货用法见[历史回测和自动下单指南](TRADING.md)。永续的策略、账本和风控差异见[永续合约使用指南](PERPETUALS.md)。回测和自动交易不需要 Codex 或 MCP。
 
-Trading runs as **two separate phases, on two separate schedules** — a
-full trading day's closing data feeds the thesis, and a fresh opening
-price is used for the actual order, rather than trading on a stale
-overnight price.
+## 快速开始
 
-```mermaid
-graph TD
-    RH[Robinhood MCP] -- watchlist + scan / quotes / historicals --> A[Phase A: Screen & Thesis]
-    A -- thesis per candidate --> P[pending_proposals.jsonl]
-    P --> B[Phase B: Re-verify & Risk Enforcement]
-    RR[risk_rules.json] -- thresholds --> S[scripts/*.py deterministic risk math]
-    S -- JSON results, read verbatim --> B
-    RH -- fresh open price / positions --> B
-    B -- dry_run or gated live order --> RH
-    B -- every decision logged --> L[trade_log.jsonl]
-    L -- plain-English recap --> REC[trade_log_recent.md]
+在项目根目录执行。Python 3.10+ 即可运行离线演示，无需安装第三方 Python 包。
+
+```powershell
+python friestrader.py demo
 ```
 
-Only one step is a judgment call — the Phase A thesis. Every filter,
-ranking, and size is a deterministic script.
+使用 MCP 需要 Node.js 20.6+ 和 pnpm。建议使用支持系统环境代理的 Node.js 24。执行 A、B 还需要 [Codex CLI](https://developers.openai.com/codex/cli)。如果本机没有登录 Codex，请先执行 `codex login`。CLI 使用本机 Codex 授权，运行 A 和 B 会消耗模型用量。
 
-**Phase A — screen and write a thesis** (Steps 1–3, ~4:30pm Central
-weekdays; spec `PHASE_A_TASK.md`). Places no orders.
-
-1. **Universe.** Start with your watchlist (up to
-   `universe.watchlist_max_candidates`), plus up to
-   `universe.supplementary_scan_max_candidates` movers from your saved
-   Robinhood scan, plus every position you currently hold. Remove anything
-   failing the `universe` filters in `risk_rules.json` — volume,
-   market-cap band, minimum price, leveraged/inverse ETFs, price below its
-   200-day moving average. Held positions are always kept.
-2. **Signal gate.** A candidate is researched only if it meets **any one**
-   of `signal_thresholds`: a 60-day price move, a volume spike, or a price
-   near its 52-week high or low. The rest are logged `no_signal` with no
-   thesis. Held positions are always researched.
-3. **Thesis.** The model runs a news search and writes a line to
-   `pending_proposals.jsonl`: `direction` (`long` / `avoid` /
-   `exit_existing`), `conviction` (`high` / `medium` / `low`, against a
-   fixed rubric so the same facts give the same rating), `risk_flags`, and
-   percent below the 52-week high. This is the stock selection.
-
-**Phase B — re-verify, enforce the rules, place orders** (Steps 4–9,
-~8:35am Central weekdays; spec `PHASE_B_TASK.md`). Decides which `long`
-candidates are bought:
-
-- **Re-verify.** Re-check each proposal against the opening price. Run all
-  sells (stop-loss, take-profit, `exit_existing`) before any buy.
-- **Buy gate** (`entry_gate.py`). The buy is skipped this cycle if the
-  price is more than `entry_price_gap.max_pct` above the thesis price,
-  more than `entry_extension.max_extension_pct` above its 20-day average,
-  under a wash-sale or sell-re-entry lock, or within
-  `earnings_blackout.blackout_trading_days` of its next earnings report.
-- **Rank** (`rank_candidates.py`). By conviction, then fewer `risk_flags`,
-  then larger percent below the 52-week high.
-- **Size** (`position_sizing.py`). In ranked order, each candidate is
-  bought at its conviction-tier size (a fixed percent of the account)
-  until `max_concurrent_positions` or the `min_cash_buffer_pct` floor is
-  reached.
-
-Every decision is logged to `trade_log.jsonl`. Some cycles buy nothing.
-
-**Example.** `EXAMPLE` is on your watchlist at $40, a $15B-cap trading
-above its 200-day average, so it passes the universe filters. It is up 16%
-over 60 days, so it meets the price-move threshold and gets a news search;
-the model finds a confirmed earnings beat, no risk flags, and rates it
-`high` conviction, `long`. Next morning it opens at $40.60, within all
-buy-gate limits, and is the only `high`-conviction candidate, so it ranks
-first. `high` is 20% of the account: on $500 that is a $100 buy, placed if
-the cash buffer holds. Had it opened at $42 — 5% above the thesis price,
-over the `entry_price_gap.max_pct` limit — the buy would be skipped that
-cycle.
-
-Both are designed to run as cloud-hosted scheduled agent sessions,
-independent of any local machine — each run clones this repo fresh and
-commits/pushes its results back to `main`, so the repo itself is the
-persistent state, not local disk. (Running locally instead works too,
-but only fires while your machine is on and available at each
-scheduled time.)
-
-- `risk_rules.json` — the hard, mechanical limits (position sizing, stop-
-  loss, loss limits, universe filters, execution mode, wash-sale guard).
-  Nothing in this system should be able to override these. Several
-  fields need your own account details before this is usable — see
-  First-time setup below.
-- `scripts/` — the deterministic risk-math engines Phase B runs instead
-  of hand-computing anything, each a standalone Python 3 script (stdlib
-  only, no dependencies) you can run and inspect on its own:
-  - `entry_gate.py` — the buy gate above, every blocking condition in one
-    call (including the pre-earnings blackout).
-  - `pnl_pct.py` — daily/weekly loss-limit % against `net_deposits_usd`
-    (computed fresh each cycle, see PHASE_B_TASK.md), and the
-    entries-halted decision.
-  - `stop_loss.py` — the fixed or volatility-scaled stop_pct (clamped,
-    sample-stdev of daily returns), including the trailing-high reference
-    price once a take-profit tier has fired, and the trigger decision.
-  - `take_profit.py` — tiered partial-exit firing, cascading quantity
-    correctly when a single cycle's gain jumps past more than one
-    not-yet-fired tier at once.
-  - `conviction_trim.py` — mechanically trims a held position back to
-    its conviction-tier target after several consecutive
-    below-high-conviction, overweight cycles.
-  - `rank_candidates.py` — the ranking above (conviction, `risk_flags`,
-    `pct_below_52wk_high`); new entries and top-ups compete on one list.
-  - `position_sizing.py` — the sizing above, plus concurrency and
-    cash-buffer checks, compounding running totals down the ranked list.
-
-  Each takes plain CLI args, prints one JSON object, and is meant to be
-  read from directly rather than re-derived — see `PHASE_B_TASK.md`
-  Steps 5 and 7 for the exact call shape of each
-  (`stop_loss.py`/`take_profit.py`/`conviction_trim.py` in Step 5;
-  `entry_gate.py`/`pnl_pct.py`/`rank_candidates.py`/`position_sizing.py`
-  in Step 7).
-- `PHASE_A_TASK.md` / `PHASE_B_TASK.md` — the full, self-contained spec
-  each phase follows.
-- `trade_log_template.jsonl` — the log line shapes; real logs accumulate
-  in `trade_log.jsonl` in this same style.
-
-## See it in action
-
-This is what a real Phase B cycle actually produces (`trade_log_recent.md`,
-regenerated every run, symbols genericized):
-
-> **2026-07-09**
->
-> **Loss limit**: OK — daily 0.0%, weekly -2.1%, within -5%/-10% limits.
->
-> **Held positions** (stop-loss / take-profit):
-> - EXAMPLE — stop 7.00% (vol-scaled), drawdown -2.3% — holding
->
-> **New-entry candidates considered**: OTHER, ANOTHER
-> - OTHER — approved: medium conviction, $60.00 (12% of account)
-> - ANOTHER — rejected: max_concurrent_positions already filled this cycle
->
-> **Orders placed**: OTHER — buy $60.00 (dry_run)
-
-No JSON parsing required to see what it did and why. Full field-level
-examples (thesis records, raw `trade_log.jsonl` lines) are further down
-in Example output.
-
-## What this does and doesn't solve
-
-- It gives you a structured, auditable version of "let an LLM screen and
-  reason about trades" instead of an opaque one.
-- It does **not** make LLM-driven stock picking more likely to beat a
-  simple index fund — there's no established track record for that, and
-  this can't backtest the reasoning step honestly (news-based reasoning
-  can't be validated against historical data the model may already know
-  the outcome of).
-- The risk rules are the actual safety mechanism here, not the reasoning
-  quality. Treat loosening them as the highest-risk change you can make
-  to this system.
-- This is a template extracted from a real deployment trading a small
-  personal account, shared for others to learn from or adapt. It is
-  genuinely not financial advice, and running it against real money is
-  entirely your own decision and risk.
-
-## First-time setup
-
-**Get your own copy first:**
-
-- **Cloud-hosted scheduled sessions (recommended)**: these commit and
-  push results back to `main`, so you need a repo you actually control.
-  - **Running this against your own account**: click **"Use this
-    template"** (top of this repo's GitHub page) and make the result
-    **private** — it'll accumulate real trading data
-    (`trade_log.jsonl`, proposals) once running.
-  - **Building a public variant**, not running your own account:
-    **Fork** it — keeps a link back here and an easy "Sync fork" button
-    for updates.
-- **Running locally**: skip this — just clone or download the
-  repo; state lives on local disk, but your machine needs to be on and
-  available at each scheduled run time.
-
-See "Keeping your copy updated" below for pulling in future
-improvements.
-
-1. Robinhood's [Agentic Trading](https://robinhood.com/us/en/agentic-trading/)
-   requires a separate, dedicated account — distinct from your regular
-   investing account, and restricted to only the funds you put in it. See
-   that page to open one and connect its MCP server to Claude Code (or to
-   your routine's MCP connections). Nothing below works without this:
-   every tool call in `PHASE_A_TASK.md`/`PHASE_B_TASK.md` (quotes,
-   positions, orders, etc.) goes through it.
-2. Fill in `account_number` in `risk_rules.json` with your own Robinhood
-   account number, set `universe.watchlist_name` to a watchlist you've
-   already created and populated in your Robinhood account, and review
-   every other threshold — the defaults here are illustrative, not a
-   recommendation.
-3. Create a scan via the Robinhood MCP's `create_scan` tool — whatever
-   screening conditions you like — then paste its ID into
-   `universe.supplementary_scan_id`. Phase A calls this scan every run
-   to surface movers outside your watchlist — left as the placeholder,
-   that call fails every cycle.
-4. Fill in `wash_sale_avoidance.linked_accounts` with every Robinhood
-   account number you personally control, not just this one — if this is
-   genuinely the only account you trade in, a single-entry list (just
-   this account's number) is enough. Leave `enabled: true` unless you
-   specifically want buys never blocked on wash-sale grounds.
-5. Keep `execution.mode` set to `"dry_run"`. Leave it there for at least
-   the number of cycles set in `dry_run_min_cycles_before_live` — don't
-   shortcut this.
-6. After each cycle, read `trade_log.jsonl` yourself. Look specifically
-   at rejected candidates and stop-loss triggers, not just the trades
-   that "worked" — that's where you'll see if the reasoning step is
-   actually sound or just getting lucky with an uptrend.
-7. Only flip `execution.mode` to `"live"` yourself, by hand, after you've
-   reviewed enough dry-run cycles to trust the output. Do not let the
-   agent flip it for you as a shortcut.
-
-## Keeping your copy updated
-
-This template gets improvements over time.
-
-- **If you forked**: GitHub's "Sync fork" button, on your repo's main
-  page. No local git needed. Works cleanly as long as nothing conflicts
-  with your own changes.
-- **If you used the template (or "Sync fork" refuses on a conflict,
-  usually in `risk_rules.json`)**, resolve locally:
-  ```
-  git remote add upstream https://github.com/YizhiSong/FriesTrader.git
-  git fetch upstream
-  git merge upstream/main
-  ```
-  Resolve any conflicts in `risk_rules.json` by hand — your own account
-  details and thresholds should win, not upstream's placeholders.
-
-## Running it
-
-Two schedules need to fire: Phase A around 4:30pm Central on weekdays
-(hand Claude Code `PHASE_A_TASK.md` to execute), and Phase B around
-8:35am Central on weekdays, 5 minutes after market open (hand it
-`PHASE_B_TASK.md`). Each run is a fresh Claude Code session pointed at
-this repo — no state needs to persist locally between runs, since the
-repo itself (`risk_rules.json`, `pending_proposals.jsonl`,
-`trade_log.jsonl`) is what's read and written each time.
-
-- **Recommended: Claude Code's own scheduled cloud routines.** Set one
-  routine to run `PHASE_A_TASK.md` on the Phase A schedule and a second
-  for `PHASE_B_TASK.md` on the Phase B schedule, with the routine's
-  source pointed at **your copy** from First-time setup, not this repo.
-  This runs independent of any machine being on — the actual point of
-  "fully automated."
-- **Alternative: a local scheduler** (cron, Windows Task Scheduler, etc.)
-  invoking the Claude Code CLI against your copy on the same two
-  schedules. Works, but only while that machine is running, and you're
-  responsible for keeping the repo synced (`git pull` before, `git push`
-  after each run) since the repo — not local disk — is the source of
-  truth. If you go this route, make sure only one scheduler is ever
-  active for a given phase — two schedulers firing the same phase in the
-  same cycle risks duplicate `risk_check`/`order` log entries, or
-  duplicate real orders once `execution.mode` is `"live"`.
-
-### Routine prompt templates
-
-The task specs don't cover scheduling or dates, and only Phase B's
-covers saving results — the rest is up to whatever runs them. These are the real prompts this project's live
-deployment uses; copy one in and swap in your own account number.
-
-#### Phase A prompt
-
-```
-You are running the DAILY automated Phase A step (screening & thesis only) for a small real personal trading account on Robinhood (account_number: <your Robinhood account_number>). This repo has already been cloned into your working directory. PHASE_A_TASK.md in this checkout is the full source-of-truth spec for what to do (Steps 1-3) — read and follow it exactly.
-
-Do all the work yourself in this session. Don't spawn subagents.
-
-First, determine today's REAL date, day-of-week, and time-of-day in America/Chicago (Central) via Bash — do not guess or infer these:
-TZ='America/Chicago' date +'%Y-%m-%d'
-TZ='America/Chicago' date +'%A'
-TZ='America/Chicago' date +'%H:%M:%S'
-Use the date as the 'date' field and the time as the 'timestamp' field (time-of-day only, e.g. "16:30:01" — never prepend the date to it) on every line you write, per PHASE_A_TASK.md's Output section.
-
-Read risk_rules.json fresh from this checkout every run — never assume prior values or cache across runs.
-
-Follow PHASE_A_TASK.md's Steps 1-3 exactly, including the screened/thesis/summary line shapes and the End-of-run summary section. Overwrite pending_proposals.jsonl in this checkout with this run's results (do not append to prior contents). Do NOT touch trade_log.jsonl.
-
-Hard stop: place_equity_order, review_equity_order, place_option_order, review_option_order, cancel_equity_order, and cancel_option_order should not be available to you in this session (exclude them at the connector level if your MCP setup allows it) — do not attempt them regardless, and do not check or reference execution.mode.
-
-When pending_proposals.jsonl is fully written, commit and push it back to this repo's main branch:
-git add pending_proposals.jsonl
-git commit -m "Phase A run <date> <timestamp>"
-git push origin HEAD:main
-This works whether the checkout is on main or a detached HEAD — don't check which, and don't try to fix it. If the push is rejected (e.g. a race with another run), run 'git pull --rebase origin main' once and retry 'git push origin HEAD:main' once. Never run git checkout, git switch, git reset, git stash, git merge, git branch -f, or any force-push. If it still fails, report the exact conflict/error in your final summary rather than discarding either side's changes.
-
-End with a concise summary of what you screened/filtered/proposed, and confirm the push succeeded (include the resulting commit hash).
+```powershell
+pnpm install --frozen-lockfile --ignore-scripts
+python friestrader.py init
+python friestrader.py check
+python friestrader.py probe
 ```
 
-#### Phase B prompt
+- `init` 创建缺失的凭据模板和本地配置，保留已有密钥。升级时会把现货和永续的旧测试网 `auto.json` 改为 `network=demo`、`enabled=false`，保留自选、白名单、杠杆和限额。已有主网或 Demo 配置不变。老账本留在原处，不导入模拟盘。请停用旧定时任务，按新环境重新配置。
+- `check` 显示实际使用的 Codex CLI 路径，检查本地配置、模拟账户、Codex 登录和 MCP 工具清单。不传命令时默认执行此项。
+- `probe` 直接启动上游 MCP 服务，检查工具并读取一条 BTCUSDT 公开行情，无需登录 Codex。只核对工具可使用 `node scripts/probe_bybit.mjs --list`。上游服务启动时可能访问其版本和完整性清单。
 
-```
-You are running the DAILY automated Phase B step (re-verify, risk enforcement, order review/execution, logging) for a small real personal trading account on Robinhood (account_number: <your Robinhood account_number>). This repo has already been cloned into your working directory. PHASE_B_TASK.md in this checkout is the full source-of-truth spec for what to do (Steps 4-9) — read and follow it exactly.
+完成检查后，分别运行两阶段。先核对 A 的结果，再运行 B。
 
-Do all the work yourself in this session. Don't spawn subagents.
-
-First, determine today's REAL date, day-of-week, and time-of-day in America/Chicago (Central) via Bash — do not guess or infer these, and do not compute day-of-week yourself from the date string:
-TZ='America/Chicago' date +'%Y-%m-%d'
-TZ='America/Chicago' date +'%A'
-TZ='America/Chicago' date +'%H:%M:%S'
-Use the date as the 'date' field and the time as the 'timestamp' field (time-of-day only, e.g. "08:35:01" — never prepend the date to it) on every line you write to trade_log.jsonl, per PHASE_B_TASK.md. Determine is_monday from the day-of-week output (true only if it's literally 'Monday') for the Step 7 weekend-gap check.
-
-Read risk_rules.json fresh from this checkout every run — never assume prior values or cache across runs. Read pending_proposals.jsonl and trade_log.jsonl fresh from this checkout too.
-
-Follow PHASE_B_TASK.md's Steps 4-9 exactly, including the idempotency rule (key off each candidate's own proposal_date, not today's date), the dry-run cycle count rule, the priority/tiebreak rules, and the live-order gate (Step 6 for sells, Step 8 for buys). This task is authorized to place real live orders only under that gate's narrow, explicit condition. Do not add, remove, or loosen any condition of that gate on your own judgment, and never change execution.mode or any other value in risk_rules.json yourself.
-
-Append every decision to trade_log.jsonl (do not touch pending_proposals.jsonl except to read it). When done, save to the repo exactly as PHASE_B_TASK.md Step 9's "Saving to the repo" describes:
-git add trade_log.jsonl trade_log_recent.md
-git commit -m "Phase B run <date> <timestamp>"
-git push origin HEAD:main
-This works whether the checkout is on main or a detached HEAD — don't check which, and don't try to fix it. If the push is rejected (e.g. a race with another run), run 'git pull --rebase origin main' once and retry 'git push origin HEAD:main' once. Never run git checkout, git switch, git reset, git stash, git merge, git branch -f, or any force-push. If it still fails, report the exact conflict/error in your final summary rather than discarding either side's changes — this file is an append-only audit trail, treat any conflict here as serious and report it clearly rather than guessing how to resolve it.
-
-End with a concise summary of what you checked, approved, rejected, and (if applicable) placed, and confirm the push succeeded (include the resulting commit hash).
+```powershell
+python friestrader.py a
+Get-Content -LiteralPath .friestrader/pending_proposals.jsonl -Encoding UTF8
+python friestrader.py b
+Get-Content -LiteralPath .friestrader/trade_log_recent.md -Encoding UTF8
 ```
 
-### Example output
+两个命令分别启动一次只读 `codex exec` 会话。启动器通过标准输入传递任务书，校验返回的 JSON，再由 Python 写入结果。
+运行中终端可能只显示阶段标题。失败时检查命令退出码和提示，旧提案可能仍在，运行 B 前请核对提案日期。
+如需定时运行 A、B，可用系统任务计划程序分别执行这两条命令，工作目录指向同一份本地副本。A、B 不会自行创建计划任务。每个时段只运行一份，避免重复处理。独立的日线交易进程支持 `--daily`。
 
-**Phase A — thesis record** (one JSON line per candidate in
-`pending_proposals.jsonl`):
+## 配置只读余额查询（可选）
+
+**只看行情、运行 `paper` 或预览 `auto` 时不需要密钥。** 运行 `python friestrader.py init` 创建空白文件。需要连接模拟账户时，请先在 Bybit 主站切换到「模拟交易」，在该账户内创建专用 API Key，详见 [Bybit Demo API 文档](https://bybit-exchange.github.io/docs/v5/demo)。只在本机编辑下表中的凭据文件，示例文件保持空白。
+
+| 用途 | Demo 模拟盘（默认） | 主网 |
+| --- | --- | --- |
+| 只读余额 | [模板](.env.demo.example) → `.env.demo` | [模板](.env.example) → `.env` |
+| 交易、对账 | [模板](.env.trading.demo.example) → `.env.trading.demo` | [模板](.env.trading.example) → `.env.trading`，须自行创建 |
+| 文件内的环境声明 | `BYBIT_NETWORK=demo` | `BYBIT_NETWORK=mainnet` |
+
+两个环境的密钥和账本独立，缺少凭据不会自动切换环境。已有主网只读 `.env` 可沿用。交易文件必须填写对应的 `BYBIT_NETWORK`。各市场提交开关由各自的 `auto.json` 控制，默认关闭。
+
+### 自行生成的 RSA 密钥
+
+Bybit 创建页显示「您的公钥」时，按[官方 RSA 说明](https://www.bybit.com/zh-MY/help-center/article/How-to-Create-an-RSA-Key-on-Bybit)在本机生成一对密钥。已有这对文件时直接使用，避免覆盖。下例假设文件存放在项目根目录下权限受限的 `.secrets/` 中。
+
+1. 打开 `.secrets/bybit_public.pem`，把从 `-----BEGIN PUBLIC KEY-----` 到 `-----END PUBLIC KEY-----` 的全部内容粘贴到「您的公钥」。建议选择只读权限。
+2. 私钥 `.secrets/bybit_private.pem` 只保存在本机。MCP 使用未加密的 RSA 私钥 PEM 文件，项目要求至少 2048 位。请限制文件和目录的访问权限。
+3. 创建成功后把 Bybit 返回的 API Key 填到 `BYBIT_API_KEY=` 后面，保持 `BYBIT_API_SECRET` 为空。私钥路径可用绝对路径或相对项目根目录的路径。
+
+```dotenv
+BYBIT_API_KEY=
+BYBIT_API_SECRET=
+BYBIT_API_PRIVATE_KEY_PATH=.secrets/bybit_private.pem
+BYBIT_NETWORK=mainnet
+```
+
+- 只配置了私钥路径时，`check` 会提示 `RSA 私钥已就绪，待填写 BYBIT_API_KEY`。公开行情仍然可用，MCP 此时不会收到私钥路径。
+- 若使用 Bybit 系统生成的 HMAC 密钥，填写 `BYBIT_API_KEY` 和 `BYBIT_API_SECRET`，清空 `BYBIT_API_PRIVATE_KEY_PATH`。两种签名方式互斥。详见 [Bybit MCP 配置](https://github.com/bybit-exchange/trading-mcp#configuration-reference)。
+- 每项写一行，路径含空格或值中含 `#` 时加引号。请勿把 API Key、Secret 或私钥发到聊天、日志或 Git。
+- 上面的路径和环境声明以主网只读账户为例。Demo 文件保留 `BYBIT_NETWORK=demo`，密钥与私钥路径均使用模拟账户对应的值。
+- 保存后下一次启动生效。运行 `python friestrader.py check` 可查看网络、密钥配置和本地私钥可读性。`check` 和 `probe` 都不会向 Bybit 验证凭证或查询私人账户。
+
+[余额入口](scripts/bybit_mcp.mjs) 按环境选择只读文件，不继承系统中的 `BYBIT_*`。Codex 和公开行情工具不接收密钥。凭据文件以明文保存在本地，请限制文件访问权限。
+
+## 查询 Bybit 账户余额
+
+配置好只读 API Key 后，在项目目录运行以下命令。查询无需启动 Codex，也不要求事先运行 A 或 B。
+
+```powershell
+# 默认查询模拟盘，也可显式加 --network demo
+python friestrader.py balance
+
+# 查询主网账户
+python friestrader.py balance --network mainnet
+```
+
+首行显示 `[Demo 模拟盘]` 或 `[主网]`。使用子账户密钥时，只返回该子账户的余额。结果仅在终端显示，不写入日志或本地模拟账户。
+
+| 要看的数字 | 含义 |
+| --- | --- |
+| 现货买入可用 | 以 BTCUSDT 买入方向查询的 USDT 可用额度，排除可借资金。其他交易对的额度可能不同 |
+| USDT 钱包余额、现货挂单冻结 | 统一交易账户里的 USDT 钱包数量，以及因现货挂单被冻结的数量 |
+| 账户总权益、账户可用余额 | 统一交易账户的 USD 计价权益与账户级可用金额。逐仓模式下部分字段可能为空 |
+| 永续及期货未实现盈亏 | 交易所返回的合约盈亏，单位为 USD。现货成本盈亏需另有成本数据 |
+| 各币种与资金账户 | 统一交易账户按币种列出余额、冻结、借款与美元估值。资金账户单列钱包及可划转数量，未计入统一账户权益 |
+
+Demo 通过 `api-demo.bybit.com` 只读查询[统一账户钱包](https://bybit-exchange.github.io/docs/v5/account/wallet-balance)，不查询资金账户和现货可买额度。主网通过 MCP 查询钱包、[现货额度](https://bybit-exchange.github.io/docs/v5/order/spot-borrow-quota)和[资金账户](https://bybit-exchange.github.io/docs/v5/asset/balance/all-balance)。缺失值显示为「—」。错误码 `10005` 表示权限不足，请核对对应账户的读取权限。
+
+## 修改现货模拟账户与风控配置
+
+根目录的 [risk_rules.json](risk_rules.json) 和 [paper_account.json](paper_account.json) 是初始化模板。**只编辑 `.friestrader/` 下的同名副本。**
+运行期间不要修改配置。模拟账户和风控文件中不要填写密钥、交易账号或访问令牌。
+
+| 本地文件 | 内容与用途 |
+| --- | --- |
+| `risk_rules.json` | `universe.symbols` 默认为 BTCUSDT、ETHUSDT。使用 Bybit 的大写交易对代码，无斜线。仅接受 `dry_run`、`spot`、`USDT` |
+| `paper_account.json` | 现金、净入金、当日及当周已实现盈亏和持仓。均为自行提供的模拟值，金额单位是 USDT |
+| `pending_proposals.jsonl` | 最近一次成功筛选的记录、提案及汇总。每次成功后覆盖 |
+| `history/` | A 阶段的历史快照，用于追查持仓的前次研究结论 |
+| `trade_log.jsonl` | B 阶段的风险判断、模拟预览与周期摘要。每轮追加 |
+| `trade_log_recent.md` | B 阶段的最近一轮中文摘要 |
+
+如需测试已有持仓，可在本地 `paper_account.json` 中使用以下**虚构示例**。请自行保持现金、成本、持仓与损益一致。跨日、跨周时按需要更新已实现盈亏。
 
 ```json
 {
-  "date": "YYYY-MM-DD",
-  "timestamp": "HH:mm:ss",
-  "symbol": "XXXX",
-  "stage": "thesis",
-  "thesis": "1-3 sentences on what changed and why it might matter",
-  "conviction": "low | medium | high",
-  "invalidation": "what would prove this thesis wrong",
-  "direction": "long | avoid | exit_existing",
-  "new_fact_date": "YYYY-MM-DD (exit_existing within early_exit_guard's window only)",
-  "risk_flags": ["..."],
-  "pct_below_52wk_high": 0.15,
-  "sources": ["Outlet Name: https://...", "..."]
+  "cash_usdt": 940,
+  "net_deposits_usdt": 1000,
+  "daily_realized_usdt": 0,
+  "weekly_realized_usdt": 0,
+  "positions": {
+    "BTCUSDT": {"quantity": 0.001, "average_cost": 60000, "entry_date": "2026-07-09"}
+  }
 }
 ```
 
-`risk_flags` and `pct_below_52wk_high` are only included when
-`direction` is `"long"` — omitted for `avoid`/`exit_existing`.
+## 现货 AI 研究与模拟预览流程
 
-- **No price targets** — no reliable basis for a specific number, and it
-  invites false precision.
-- **No forecasting language treated as fact** — "this suggests...", not
-  "this will...".
+1. [Phase A](PHASE_A_TASK.md) 合并自选交易对与模拟持仓，检查交易状态、24 小时成交额和均线。根据 60 日涨跌、放量或距 52 周高低点的距离筛选需要研究的标的。持仓始终纳入。Codex 可检索公开新闻，给出方向、信心、风险和失效条件，并保存研究时价格。
+2. [Phase B](PHASE_B_TASK.md) 按 UTC 自然日计算，周末同样处理。先检查止损、止盈、减仓和主动退出，再检查损失限额、价差和均线偏离。缺提案时仍检查已有持仓。相同交易对和提案日期用于识别已处理的决策。
+3. [风险脚本](scripts/) 计算止损、止盈、减仓、买入条件、损失限额、排序和仓位。高、中、低信心对应的默认目标为 20%、12%、6%，定义在 B 的第 7 步。沿用的 `*_usd` 参数和 `dollar_amount` 均按 USDT 输入。通过仓位检查的新仓占用本轮分配的名额。卖出预览不会释放现金。
+4. [本地预览](scripts/spot_preview.py) 使用报价和 [Bybit 交易对规格](https://bybit-exchange.github.io/docs/v5/market/instrument) 检查价格步长、数量精度、最低金额和市价单最大数量。用十进制向下取整，忽略手续费、滑点和成交深度。参见[合成日志](trade_log_template.jsonl)。
 
-**Phase B — `trade_log.jsonl`** (the durable, append-only source of
-truth — one line per decision; `trade_log_recent.md`, shown under "See
-it in action" above, is just its daily recap):
+### 工具和权限
 
-```json
-{"date": "2026-07-10", "timestamp": "08:38:10", "symbol": "EXAMPLE", "stage": "risk_check", "passed": true, "conviction": "medium", "risk_flags": [], "pct_below_52wk_high": 0.08, "proposal_date": "2026-07-09", "position_size_usd": 60.00, "concurrent_positions_after": 2, "cash_remaining_after": 340.00, "cash_buffer_after_pct": 0.34}
-{"date": "2026-07-09", "timestamp": "08:35:12", "symbol": "EXAMPLE", "stage": "order", "mode": "dry_run", "action": "buy", "dollar_amount": 60.00, "quote_ask": 84.20, "quantity": 0.712, "would_execute": true, "review_alerts": "none (order_checks empty)", "proposal_date": "2026-07-09"}
-{"date": "2026-07-10", "timestamp": "08:38:30", "symbol": "OTHER", "stage": "stop_loss", "entry_price": 100.00, "current_price": 92.50, "stop_pct_used": 0.075, "stdev_20d": 0.030, "drawdown_pct": 0.075, "triggered": true, "action": "sell_full_position"}
+项目将上游 npm 包 `bybit-official-trading-server` 固定在 `2.2.1`，通过 stdio 启动。启动器按次传入 [Codex MCP 配置](https://developers.openai.com/codex/mcp)，不改全局配置。Codex 只开放 `getServerTime`、`getInstrumentsInfo`、`getTickers`、`getMarketKline`、`getOrderbook`。会话不继承 `BYBIT_*` 环境变量。A、B 和 `probe` 均以公开模式启动上游服务，不向它传递密钥。A 可使用公开网页搜索，B 关闭网页搜索。
+Codex 会处理任务输入和模拟快照，文件虽保存在本机，模型推理和公开行情查询仍需联网。没有独立于模型的完整交易决策引擎，务必核对数据与日志。
+
+### 故障排查
+
+- **Windows 终端找不到 Codex CLI**。项目先查找当前终端的 `PATH`，找不到时会在 VS Code 的 OpenAI 扩展和 Codex 桌面应用安装目录中选择最近更新的 `codex.exe`。`check`、`a`、`b` 共用这套查找逻辑。如果需要指定版本，可在当前 PowerShell 中设置 `$env:FRIESTRADER_CODEX_EXE = 'C:\实际目录\codex.exe'`，该设置优先于 `PATH`，无需写进 Bybit 的 `.env`。
+- **出现 `已配置 RSA（仅检查本地配置）`** 表示私钥可以在本地读取。此时仍要检查后续的 Codex 登录结果。看到 `本地检查通过` 即表示本地检查通过。
+- **工具正常但行情超时**：检查当前网络对 Bybit 的可用性。如果网络要求代理，使用支持环境代理的 Node.js，确认现有 `HTTPS_PROXY` 和 `NO_PROXY` 配置。不要为解决公开数据问题添加 API 密钥。
+- **Windows 上能查询行情但无法读取配置**：请按 [Codex Windows 沙箱说明](https://developers.openai.com/codex/windows/) 完成沙箱初始化。启动器为当前进程指定 `windows.sandbox="elevated"` 的隔离实现，命令权限仍为只读。不要关闭沙箱。
+- **提示版本过期**：上游会检查版本和完整性。核对[上游发行包](https://github.com/bybit-exchange/trading-mcp/blob/main/package.json)，更新精确版本和锁文件，再次运行 `probe`。不要绕过完整性检查。
+- **运行锁存在**：先核对 `.friestrader/running.lock` 内的进程号，确认没有任务运行后再清除异常退出遗留的锁。
+- **切换旧版本**：原股票平台的配置和成交记录不兼容。请保留原始备份并使用全新的本地状态目录，避免把真实交易记录当作模拟输入。
+
+## 验证
+
+```powershell
+python -m unittest discover -s tests -v
+python examples/offline.py --json
+python friestrader.py backtest --demo
 ```
 
-## License
-
-MIT — see `LICENSE`. Provided as-is, with no warranty; see the license
-for the full disclaimer.
+离线测试使用虚构行情、模拟的模型输出与隔离的交易接口，无需真实账户。`probe` 单独验证 MCP 公开行情，`auto` 可单独预览日线策略。
+本项目基于 [FriesTrader](https://github.com/YizhiSong/FriesTrader)，沿用 [MIT License](LICENSE)。所列参数仅用于演示，不代表收益承诺。

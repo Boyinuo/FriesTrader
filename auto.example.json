@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "network": "demo",
+  "symbols": ["BTCUSDT", "ETHUSDT"],
+  "allocation_usdt": 100,
+  "max_order_usdt": 15,
+  "max_daily_usdt": 30,
+  "max_orders_per_day": 4,
+  "max_spread_bps": 25
+}

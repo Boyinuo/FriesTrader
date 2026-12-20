@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
 # Part of FriesTrader (https://github.com/YizhiSong/FriesTrader)
 # Copyright (c) 2026 Yizhi Song, MIT License -- see LICENSE
-"""Run Step 5's per-candidate position-sizing/risk_check math over an
-already priority-sorted candidate list, per risk_rules.json/
-PHASE_B_TASK.md.
-
-Candidates are processed in the order given (the caller must have
-already applied the conviction/risk_flags/pct_below_52wk_high sort) so
-that cash_remaining and concurrent_positions_after compound correctly
-across the list, the same way a human working top-to-bottom down a
-priority list would.
-
-Candidate JSON is read from stdin, an array of objects:
-  {"symbol": "GTLB", "group": "new", "conviction": "high"}
-  {"symbol": "AMZN", "group": "held", "conviction": "high", "current_position_value": 100.39}
-`group` is "new" or "held". `current_position_value` is required for
-"held" candidates only.
-"""
-import argparse
+"""从标准输入读取已按优先级排序的候选 JSON 数组，依次计算开仓或加仓金额、剩余现金和持仓数量。
+每项包含 symbol、group 和 conviction。新仓用 new，已有持仓用 held 并填写 current_position_value。
+金额单位为 USDT，比例按小数填写。"""
 import json
 import sys
+
+if __package__:
+    from .terminal import TerminalParser
+else:
+    # Isolated scripts (-I) cannot import siblings from sys.path.
+    from pathlib import Path
+    from runpy import run_path
+    TerminalParser = run_path(str(Path(__file__).resolve().with_name("terminal.py")))["TerminalParser"]
 
 
 def parse_pct_map(s):
@@ -31,22 +25,25 @@ def parse_pct_map(s):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--total-value", type=float, required=True)
-    p.add_argument("--cash-start", type=float, required=True,
-                    help="live cash balance (get_portfolio.cash) at the start of Step 5")
-    p.add_argument("--concurrent-positions-start", type=int, required=True,
-                    help="live open position count at the start of Step 5, after any sells this cycle resolved")
+    p = TerminalParser(description=__doc__)
+    p.add_argument("--total-value", type=float, required=True, metavar="金额", help="账户总值")
+    p.add_argument("--cash-start", type=float, required=True, metavar="金额",
+                   help="本轮模拟下单前的可用现金")
+    p.add_argument("--concurrent-positions-start", type=int, required=True, metavar="数量",
+                   help="本轮开始时的持仓数，拟卖出仓位仍占名额")
     p.add_argument("--entries-halted", action="store_true",
-                    help="set if the loss-limit check (or a stop-loss/take-profit script failure) halted entries this cycle")
-    p.add_argument("--max-position-pct", type=float, required=True,
-                    help="risk_rules.json position_sizing.max_position_pct_of_account")
-    p.add_argument("--max-concurrent-positions", type=int, required=True)
-    p.add_argument("--min-cash-buffer-pct", type=float, required=True)
-    p.add_argument("--min-top-up-usd", type=float, required=True)
-    p.add_argument("--min-top-up-pct-of-target", type=float, required=True)
-    p.add_argument("--conviction-pct", type=parse_pct_map, required=True,
-                    help='fixed conviction-tier sizing table, e.g. "high:0.20,medium:0.12,low:0.06"')
+                   help="触及亏损上限或止盈止损检查失败时，暂停本轮买入")
+    p.add_argument("--max-position-pct", type=float, required=True, metavar="比例",
+                   help="单笔持仓占账户总值的上限")
+    p.add_argument("--max-concurrent-positions", type=int, required=True, metavar="数量",
+                   help="可同时持有的最大仓位数")
+    p.add_argument("--min-cash-buffer-pct", type=float, required=True, metavar="比例",
+                   help="最低现金储备占账户总值的比例")
+    p.add_argument("--min-top-up-usd", type=float, required=True, metavar="金额", help="最低加仓金额")
+    p.add_argument("--min-top-up-pct-of-target", type=float, required=True, metavar="比例",
+                   help="最低加仓金额占目标仓位的比例")
+    p.add_argument("--conviction-pct", type=parse_pct_map, required=True, metavar="分配表",
+                   help="各信心等级的目标仓位比例，如 high:0.20,medium:0.12,low:0.06")
     args = p.parse_args()
 
     try:
@@ -94,8 +91,8 @@ def main():
                 )
             if candidate_cash_after < min_cash_buffer:
                 reasons.append(
-                    f"cash_remaining after trade (${candidate_cash_after:.2f}) would fall below "
-                    f"min_cash_buffer_pct (${min_cash_buffer:.2f}) of total_value"
+                    f"cash_remaining after trade ({candidate_cash_after:.2f} USDT) would fall below "
+                    f"min_cash_buffer_pct ({min_cash_buffer:.2f} USDT) of total_value"
                 )
 
             if reasons:
@@ -143,10 +140,10 @@ def main():
                     "symbol": symbol, "group": group, "conviction": conviction,
                     "passed": False, "position_action": "top_up",
                     "reason": (
-                        f"top-up amount ${top_up_amount:.2f} is below the min top-up threshold "
-                        f"${min_top_up_threshold:.2f} (broker $1.00 minimum vs. min_top_up_usd "
-                        f"${args.min_top_up_usd:.2f} vs. min_top_up_pct_of_target "
-                        f"{args.min_top_up_pct_of_target:.0%} of target ${target_size:.2f}, "
+                        f"top-up amount {top_up_amount:.2f} USDT is below the min top-up threshold "
+                        f"{min_top_up_threshold:.2f} USDT (1.00 USDT policy floor vs. min_top_up_usd "
+                        f"{args.min_top_up_usd:.2f} USDT vs. min_top_up_pct_of_target "
+                        f"{args.min_top_up_pct_of_target:.0%} of target {target_size:.2f} USDT, "
                         f"whichever is highest) — no order attempted"
                     ),
                     "current_position_value": round(current_position_value, 2),
@@ -161,8 +158,8 @@ def main():
                     "symbol": symbol, "group": group, "conviction": conviction,
                     "passed": False, "position_action": "top_up",
                     "reason": (
-                        f"cash_remaining after trade (${candidate_cash_after:.2f}) would fall below "
-                        f"min_cash_buffer_pct (${min_cash_buffer:.2f}) of total_value"
+                        f"cash_remaining after trade ({candidate_cash_after:.2f} USDT) would fall below "
+                        f"min_cash_buffer_pct ({min_cash_buffer:.2f} USDT) of total_value"
                     ),
                     "current_position_value": round(current_position_value, 2),
                     "target_size": round(target_size, 2),

@@ -1,33 +1,32 @@
 #!/usr/bin/env python3
 # Part of FriesTrader (https://github.com/YizhiSong/FriesTrader)
 # Copyright (c) 2026 Yizhi Song, MIT License -- see LICENSE
-"""Compute daily/weekly P&L % against the loss-limit base and the halt decision.
-
-Per risk_rules.json/PHASE_B_TASK.md spec: daily_pnl_pct and weekly_pnl_pct
-are always denominated against net_deposits_usd (computed fresh each cycle
-per PHASE_B_TASK.md's loss-limit check -- total_value minus all-time
-realized+unrealized P&L, i.e. net deposits), never against
-get_realized_pnl's own total_rate_of_return (which is denominated against
-capital in the closed trades, a different and smaller base).
-"""
-import argparse
+"""按模拟账户净入金计算当日及本周损益率，判断是否暂停开仓和加仓。
+金额参数沿用 -usd 名称，实际单位均为 USDT。亏损上限按小数填写。"""
 import json
 import sys
 
+if __package__:
+    from .terminal import TerminalParser
+else:
+    # Isolated scripts (-I) cannot import siblings from sys.path.
+    from pathlib import Path
+    from runpy import run_path
+    TerminalParser = run_path(str(Path(__file__).resolve().with_name("terminal.py")))["TerminalParser"]
+
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--daily-realized-usd", type=float, required=True,
-                    help="get_realized_pnl span=day total_returns (0 if no trades today)")
-    p.add_argument("--weekly-realized-usd", type=float, required=True,
-                    help="get_realized_pnl span=week total_returns (0 if no trades this week)")
-    p.add_argument("--net-deposits-usd", type=float, required=True,
-                    help="computed this cycle per PHASE_B_TASK.md's loss-limit check -- "
-                         "total_value minus all-time realized+unrealized P&L")
-    p.add_argument("--daily-limit-pct", type=float, required=True,
-                    help="risk_rules.json loss_limits.daily_loss_limit_pct_of_account")
-    p.add_argument("--weekly-limit-pct", type=float, required=True,
-                    help="risk_rules.json loss_limits.weekly_loss_limit_pct_of_account")
+    p = TerminalParser(description=__doc__)
+    p.add_argument("--daily-realized-usd", type=float, required=True, metavar="金额",
+                   help="当日已实现损益，对应 daily_realized_usdt")
+    p.add_argument("--weekly-realized-usd", type=float, required=True, metavar="金额",
+                   help="本周已实现损益，对应 weekly_realized_usdt")
+    p.add_argument("--net-deposits-usd", type=float, required=True, metavar="金额",
+                   help="账户净入金，对应 net_deposits_usdt")
+    p.add_argument("--daily-limit-pct", type=float, required=True, metavar="比例",
+                   help="每日亏损上限占净入金的比例")
+    p.add_argument("--weekly-limit-pct", type=float, required=True, metavar="比例",
+                   help="每周亏损上限占净入金的比例")
     args = p.parse_args()
 
     if args.net_deposits_usd <= 0:

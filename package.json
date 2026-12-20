@@ -1,0 +1,10 @@
+{
+  "name": "friestrader",
+  "private": true,
+  "description": "Codex dry-run research with Bybit's public market data MCP",
+  "engines": { "node": ">=20.6" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "bybit-official-trading-server": "2.2.1"
+  }
+}
