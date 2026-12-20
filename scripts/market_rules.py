@@ -1,7 +1,7 @@
 """Validated research universe and stable on-disk identity shared by the CLI and auto."""
-import json
 import re
 
+from scripts import project_config
 from scripts.markets import category, normalize_market
 
 
@@ -21,9 +21,9 @@ def valid_symbols(symbols):
 
 
 def load_rules(path, market="spot"):
-    if not path.is_file():
+    if not project_config.available(path):
         raise ValueError("缺少本地配置，请先运行 python friestrader.py init")
-    cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+    cfg = project_config.section(path)
     execution = cfg.get("execution") if isinstance(cfg, dict) else None
     if not isinstance(execution, dict) or execution.get("mode") != "dry_run":
         raise ValueError("请将 execution.mode 设为 dry_run，只有 auto 命令可以下单")

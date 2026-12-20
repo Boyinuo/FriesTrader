@@ -51,7 +51,7 @@ async function request(client, tools, query) {
 // Demo has a separate origin. Never pass its credentials to MCP or accept a caller-supplied URL.
 async function demoWallet(settings, query) {
   if (settings?.BYBIT_NETWORK !== 'demo' || !settings.BYBIT_API_KEY) {
-    throw new BalanceError('请检查 .env.demo 中的模拟盘只读凭据。');
+    throw new BalanceError('请检查模拟盘只读凭据。');
   }
   if (query !== 'wallet' && query !== 'usdt') throw new BalanceError('Demo 只查询统一交易账户余额。');
   const payload = new URLSearchParams(queries[query][1]).toString();
@@ -75,7 +75,7 @@ async function demoWallet(settings, query) {
     data = await response.json();
   } catch (error) {
     if (error instanceof BalanceError) throw error;
-    throw new BalanceError('无法读取 Demo 钱包，请检查网络和 .env.demo 中的只读凭据。');
+    throw new BalanceError('无法读取 Demo 钱包，请检查网络和模拟盘只读凭据。');
   }
   if (data?.retCode !== 0) throw apiError(data?.retCode);
   return data.result;

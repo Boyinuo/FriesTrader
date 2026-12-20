@@ -6,13 +6,14 @@ from statistics import fmean, pstdev
 FAST = 5
 WARMUP = 20
 MARGIN_FRACTION = 0.05
+DEFAULT_RISK = 0.003
 DAILY_HISTORY = 60
 INTRADAY_HISTORY = 60
 _PERIOD = 14
 _DEFAULT_FILTERS = {"min_adx": 20, "min_volume_ratio": 0.8, "max_atr_pct": 0.08}
-_MIN_STOP = 0.01
 _TECHNICAL_WEIGHTS = dict(daily=25, trend_4h=20, momentum_1h=10, adx=15, volume=10, separation=10)
-_TOTAL_WEIGHT = sum(_TECHNICAL_WEIGHTS.values())
+_DEFAULT_FACTORS = dict(adx_full_score=40, volume_ratio_full_score=1.5, separation_atr_full_score=2,
+                        atr_stop_multiplier=2, min_stop_pct=0.01, report_weight_pct=30)
 
 
 def signal(bars):
@@ -53,6 +54,34 @@ def validate_filters(filters=None):
         raise ValueError("min_volume_ratio 不能为负")
     if not 0 < result["max_atr_pct"] <= 1:
         raise ValueError("max_atr_pct 须大于 0 且不超过 1")
+    return result
+
+
+def validate_factors(factors=None):
+    """Resolve partial overrides without sharing a mutable weights mapping."""
+    if factors is None:
+        factors = {}
+    if not isinstance(factors, dict) or factors.keys() - _DEFAULT_FACTORS.keys() - {"weights"}:
+        raise ValueError("请检查 strategy.factors 的参数名和格式")
+    weights = factors.get("weights", {})
+    if not isinstance(weights, dict) or weights.keys() - _TECHNICAL_WEIGHTS.keys():
+        raise ValueError("请检查 strategy.factors.weights 的技术因子名称和格式")
+    weights = {**_TECHNICAL_WEIGHTS, **weights}
+    if not all(_number(w) and 0 <= w <= 100 for w in weights.values()) or not any(weights.values()):
+        raise ValueError("strategy.factors.weights 各项须介于 0 和 100 之间，且不能全部为 0")
+    result = {**_DEFAULT_FACTORS, **factors, "weights": weights}
+    for key in _DEFAULT_FACTORS:
+        if not _number(result[key]):
+            raise ValueError(f"strategy.factors.{key} 须为有限数值")
+    for key in ("volume_ratio_full_score", "separation_atr_full_score", "atr_stop_multiplier"):
+        if result[key] <= 0:
+            raise ValueError(f"strategy.factors.{key} 须大于 0")
+    if not 0 < result["adx_full_score"] <= 100:
+        raise ValueError("strategy.factors.adx_full_score 须大于 0 且不超过 100")
+    if not 0 < result["min_stop_pct"] <= 1:
+        raise ValueError("strategy.factors.min_stop_pct 须大于 0 且不超过 1")
+    if not 0 <= result["report_weight_pct"] < 100:
+        raise ValueError("strategy.factors.report_weight_pct 须大于等于 0 且小于 100")
     return result
 
 
@@ -153,9 +182,10 @@ def _below_limit(value, limit, places):
     return str(value)
 
 
-def analyze(bars, four_hour=None, hourly=None, *, filters=None):
+def analyze(bars, four_hour=None, hourly=None, *, filters=None, factors=None):
     """Preserve the daily exit direction even if extra entry filters are unavailable."""
     thresholds = validate_filters(filters)
+    factors = validate_factors(factors)
     bars = bars[-DAILY_HISTORY:]
     direction = signal(bars)
     features = _observations(_closes(bars, len(bars)))
@@ -185,10 +215,12 @@ def analyze(bars, four_hour=None, hourly=None, *, filters=None):
     separation = abs(fast - slow) / atr if atr else 0.0
     # Score the six confirmations on a common 100-point scale before rounding.
     strength = dict(daily=1, trend_4h=int(aligned), momentum_1h=int(timing),
-                    adx=min(adx / 40, 1), volume=min((ratio or 0) / 1.5, 1),
-                    separation=min(separation / 2, 1))
-    points = {key: 100 * weight * strength[key] / _TOTAL_WEIGHT
-              for key, weight in _TECHNICAL_WEIGHTS.items()}
+                    adx=min(adx / factors["adx_full_score"], 1),
+                    volume=min((ratio or 0) / factors["volume_ratio_full_score"], 1),
+                    separation=min(separation / factors["separation_atr_full_score"], 1))
+    weights = factors["weights"]
+    total = sum(weights.values())
+    points = {key: 100 * weight * strength[key] / total for key, weight in weights.items()}
     features.update(ma5=fast, ma20=slow, separation_atr=separation,
                     atr_pct=volatility, volume_ratio=ratio,
                     trend_4h=trend, momentum_1h=momentum,
@@ -227,21 +259,23 @@ def analyze(bars, four_hour=None, hourly=None, *, filters=None):
     return result
 
 
-def blended_score(technical, bias):
-    """Blend two signed 100-point scores, keeping tenths for candidate ranking."""
-    score = (7 * technical + 3 * bias) / 10
+def blended_score(technical, bias, *, factors=None):
+    """Blend signed scores without rounding before candidate ranking."""
+    weight = validate_factors(factors)["report_weight_pct"]
+    score = ((100 - weight) * technical + weight * bias) / 100
     # Opposing research can weaken a signal but cannot create or reverse one.
     return score if technical * score > 0 else 0
 
 
-def stop_fraction(analysis, hard_stop):
-    """Use twice the daily ATR with a 1% floor, never exceeding the hard stop."""
+def stop_fraction(analysis, hard_stop, *, factors=None):
+    """Scale daily ATR within the configured bounds, never exceeding the hard stop."""
     if not _number(hard_stop) or not 0 < hard_stop <= 1:
         raise ValueError("硬止损比例须大于 0 且不超过 1")
+    factors = validate_factors(factors)
     atr, close = analysis.get("atr"), analysis.get("close")
     if not (_number(atr) and atr > 0 and _number(close) and close > 0):
         return hard_stop
-    return min(hard_stop, max(_MIN_STOP, 2 * atr / close))
+    return min(hard_stop, max(factors["min_stop_pct"], factors["atr_stop_multiplier"] * atr / close))
 
 
 def target_notional(equity, leverage, max_fraction, stop, risk_fraction):

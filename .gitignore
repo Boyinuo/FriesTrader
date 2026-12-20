@@ -3,6 +3,8 @@ logs/
 /.cache/
 /.test/
 /.friestrader/
+/config.json
+/config.json.*
 /pending_proposals.jsonl
 /trade_log.jsonl
 /trade_log_recent.md
@@ -11,10 +13,10 @@ node_modules/
 .pnpm-store/
 .env
 .env.*
-!/.env.example
-!/.env.trading.example
-!/.env.demo.example
-!/.env.trading.demo.example
+!/templates/.env.example
+!/templates/.env.trading.example
+!/templates/.env.demo.example
+!/templates/.env.trading.demo.example
 /.secrets/
 *.pem
 *.key

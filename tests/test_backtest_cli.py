@@ -32,7 +32,7 @@ class BacktestCliTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.state = Path(temp.name)
-        self.rules = friestrader.load_rules(ROOT / "risk_rules.json")
+        self.rules = friestrader.load_rules(friestrader.TEMPLATES / "risk_rules.json")
         self.parser = friestrader.command_parser()
         guard = patch("scripts.market_data.urlopen", side_effect=AssertionError("Network access"))
         guard.start()
@@ -89,7 +89,7 @@ class BacktestCliTests(unittest.TestCase):
         self.assertEqual(stats["parameters"]["slippage_bps"], 8)
         self.assertEqual(stats["initial_cash"], 2100)
         self.assertEqual(stats["final_equity"], summary(first)["final_equity"])
-        self.assertEqual(self.rules, friestrader.load_rules(ROOT / "risk_rules.json"))
+        self.assertEqual(self.rules, friestrader.load_rules(friestrader.TEMPLATES / "risk_rules.json"))
 
     def test_online_source_requests_full_history_and_handles_single_day_without_trades(self):
         self.rules["position_sizing"]["max_position_pct_of_account"] = 0

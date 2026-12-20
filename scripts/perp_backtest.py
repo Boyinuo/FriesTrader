@@ -5,9 +5,9 @@ import re
 
 from scripts import market_data
 from scripts.markets import category, normalize_market
-from scripts.perp_strategy import (DAILY_HISTORY, INTRADAY_HISTORY, MARGIN_FRACTION,
+from scripts.perp_strategy import (DAILY_HISTORY, DEFAULT_RISK, INTRADAY_HISTORY, MARGIN_FRACTION,
                                    WARMUP, analyze, signal, stop_fraction, target_notional,
-                                   validate_filters)
+                                   validate_factors, validate_filters)
 
 
 # A simplified isolated-margin stress test, not an exchange risk-tier lookup.
@@ -15,7 +15,6 @@ MAINTENANCE = 0.005
 DAY_MS = 86_400_000
 HOUR_MS = DAY_MS // 24
 EPOCH = date(1970, 1, 1)
-DEFAULT_RISK = 0.003
 DEFAULT_LIMITS = {"max_order_usdt": 100, "max_daily_usdt": 200, "max_orders_per_day": 4}
 
 
@@ -24,8 +23,11 @@ def validate_controls(rules, market=None):
         strategy = rules.get("strategy", {})
         if not isinstance(strategy, dict) or strategy.get("mode", "legacy") not in ("legacy", "enhanced"):
             raise ValueError("永续 strategy.mode 须为 legacy 或 enhanced")
-        if set(strategy) - {"mode", "risk_fraction", "filters"}:
-            raise ValueError("永续 strategy 仅支持 mode、risk_fraction 和 filters")
+        if set(strategy) - {"mode", "risk_fraction", "filters", "factors"}:
+            raise ValueError("永续 strategy 仅支持 mode、risk_fraction、filters 和 factors")
+        if "factors" in strategy and strategy["factors"] is None:
+            raise ValueError("strategy.factors 须为对象")
+        validate_factors(strategy.get("factors"))
         validate_filters(strategy.get("filters"))
         risk = strategy.get("risk_fraction", DEFAULT_RISK)
         if type(risk) not in (int, float) or not 0 < risk <= 1:
@@ -288,6 +290,7 @@ def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *,
     symbols = sorted(rules["universe"]["symbols"])
     strategy = rules.get("strategy", {})
     enhanced = strategy.get("mode") == "enhanced"
+    factors = strategy.get("factors")
     if intraday_stops and not enhanced:
         raise ValueError("小时止损检查仅支持增强永续策略")
     if enhanced and (not isinstance(hourly, dict) or any(not hourly.get(s) for s in symbols)):
@@ -326,10 +329,10 @@ def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *,
         if enhanced:
             budget = _DayBudget(caps)
             analyses = {s: analyze(history[s], *market_data.intraday_windows(hourly[s], day, INTRADAY_HISTORY),
-                                   filters=strategy.get("filters"))
+                                   filters=strategy.get("filters"), factors=factors)
                         for s in symbols}
             signals = {s: a["direction"] for s, a in analyses.items()}
-            stops = {s: stop_fraction(a, hard_stop) for s, a in analyses.items()}
+            stops = {s: stop_fraction(a, hard_stop, factors=factors) for s, a in analyses.items()}
             for s, info in analyses.items():
                 diagnostics.append({"date": day, "symbol": s, "stop_fraction": stops[s],
                                     **{k: info["features"].get(k) for k in

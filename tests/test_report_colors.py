@@ -26,7 +26,7 @@ class ReportColors(unittest.TestCase):
         self.state = Path(folder.name)
 
     def replay(self, market, force, *options):
-        rules = (friestrader.load_rules(ROOT / "risk_rules.json") if market == "spot"
+        rules = (friestrader.load_rules(friestrader.TEMPLATES / "risk_rules.json") if market == "spot"
                  else friestrader.perp_defaults(market)[0])
         args = friestrader.command_parser().parse_args(
             ["backtest", "--market", market, "--demo", "--start", "2025-01-01", "--end", "2025-02-01",

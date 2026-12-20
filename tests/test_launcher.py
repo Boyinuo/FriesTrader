@@ -79,13 +79,13 @@ class LauncherTests(unittest.TestCase):
         stack.enter_context(redirect_stdout(io.StringIO()))
         self.process = stack.enter_context(patch.object(app.subprocess, "run",
                                                         side_effect=AssertionError("Unexpected CLI call")))
-        app.init()
+        app.init_legacy()
         self.rules = self.state / "risk_rules.json"
         self.account = self.state / "paper_account.json"
         cfg = app.load_rules(self.rules)
         cfg["universe"]["symbols"] = ["BTCUSDT"]
         self.rules.write_text(json.dumps(cfg), encoding="utf-8")
-        rows = read_rows(app.ROOT / "trade_log_template.jsonl")
+        rows = read_rows(app.TEMPLATES / "trade_log_template.jsonl")
         self.data = {"a": {"records": rows[:7]},
                      "b": {"records": rows[7:], "recap": "# 2026-07-09\nDry run."}}
 
@@ -95,19 +95,21 @@ class LauncherTests(unittest.TestCase):
             app.run_phase(phase)
 
     def test_init_preserves_private_inputs(self):
-        self.assertEqual(app.ENV_FILE.read_bytes(), (app.ROOT / ".env.example").read_bytes())
+        self.assertEqual(app.ENV_FILE.read_bytes(), (app.TEMPLATES / ".env.example").read_bytes())
+        self.assertEqual(self.account.read_bytes(), (app.TEMPLATES / "paper_account.json").read_bytes())
+        self.assertEqual((self.state / "auto.json").read_bytes(), (app.TEMPLATES / "auto.example.json").read_bytes())
         app.ENV_FILE.write_text("BYBIT_API_KEY=keep-me\n", encoding="utf-8")
         self.account.write_text(json.dumps(dict(app.load_account(), cash_usdt=123)), encoding="utf-8")
         demo = app.ENV_FILE.with_name(".env.demo")
         trading = app.ENV_FILE.with_name(".env.trading.demo")
         for path in (demo, trading):
-            self.assertEqual(path.read_bytes(), (app.ROOT / (path.name + ".example")).read_bytes())
+            self.assertEqual(path.read_bytes(), (app.TEMPLATES / (path.name + ".example")).read_bytes())
             self.assertIn(b"BYBIT_NETWORK=demo", path.read_bytes())
             path.write_text("BYBIT_API_KEY=keep-" + path.name, encoding="utf-8")
         self.assertFalse(app.ENV_FILE.with_name(".env.trading").exists())
         inputs = (self.rules, self.account, app.ENV_FILE, demo, trading)
         before = [p.read_bytes() for p in inputs]
-        app.init()
+        app.init_legacy()
         self.assertEqual(before, [p.read_bytes() for p in inputs])
 
     def test_bad_rules_block_launch(self):

@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FriesTrader 本地配置",
+  "description": "仅限本机使用，请勿分享。保存后运行 python friestrader.py config 校验。",
+  "type": "object",
+  "required": ["version", "credentials", "spot", "linear", "backtest"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1, "description": "配置格式版本。" },
+    "credentials": {
+      "description": "只在需要访问账户时填写。模拟盘和主网使用独立凭据。",
+      "type": "object", "required": ["demo", "mainnet"], "additionalProperties": false,
+      "properties": {
+        "demo": {
+          "type": "object", "required": ["readonly", "trading"], "additionalProperties": false,
+          "properties": {
+            "readonly": { "$ref": "#/$defs/demoKey", "description": "模拟盘只读余额查询。" },
+            "trading": { "$ref": "#/$defs/demoKey", "description": "模拟盘交易、对账和仓位检查。" }
+          }
+        },
+        "mainnet": {
+          "type": "object", "required": ["readonly", "trading"], "additionalProperties": false,
+          "properties": {
+            "readonly": { "$ref": "#/$defs/mainnetKey", "description": "主网只读余额查询。" },
+            "trading": { "$ref": "#/$defs/mainnetKey", "description": "主网交易、对账和仓位检查。提交订单将动用真实资金。" }
+          }
+        }
+      }
+    },
+    "spot": {
+      "description": "现货。模拟账户与自动下单分别配置。",
+      "type": "object", "required": ["risk_rules", "paper_account", "auto"], "additionalProperties": false,
+      "properties": {
+        "risk_rules": { "$ref": "#/$defs/spotRules" },
+        "paper_account": { "$ref": "#/$defs/paper" },
+        "auto": {
+          "type": "object", "allOf": [{ "$ref": "#/$defs/auto" }],
+          "properties": { "market": false, "leverage": false }
+        }
+      }
+    },
+    "linear": {
+      "description": "加密货币、美股与商品共用的 USDT 永续设置。",
+      "type": "object", "required": ["risk_rules", "paper_account", "auto"], "additionalProperties": false,
+      "properties": {
+        "risk_rules": {
+          "type": "object", "allOf": [{ "$ref": "#/$defs/rules" }],
+          "properties": {
+            "execution": {
+              "type": "object", "required": ["market", "leverage"],
+              "properties": {
+                "category": { "const": "linear" }, "market": { "const": "linear" },
+                "leverage": { "$ref": "#/$defs/leverage", "description": "模拟预览杠杆。" }
+              }
+            },
+            "strategy": { "$ref": "#/$defs/strategy" }
+          }
+        },
+        "paper_account": {
+          "type": "object", "allOf": [{ "$ref": "#/$defs/paper" }],
+          "properties": {
+            "positions": { "type": "object", "additionalProperties": {
+              "type": "object", "required": ["side"], "properties": { "side": { "enum": ["long", "short"] } }
+            } }
+          }
+        },
+        "auto": { "type": "object", "allOf": [{ "$ref": "#/$defs/auto" }], "required": ["market", "leverage"] }
+      }
+    },
+    "backtest": {
+      "description": "回测默认值。显式命令行参数优先。",
+      "type": "object", "required": ["cash", "fee_bps", "slippage_bps", "leverage"], "additionalProperties": false,
+      "properties": {
+        "cash": { "$ref": "#/$defs/positive", "default": 10000, "description": "初始资金，单位 USDT。" },
+        "fee_bps": { "$ref": "#/$defs/bps", "default": 10, "description": "单边手续费，1 基点等于 0.01%。" },
+        "slippage_bps": { "$ref": "#/$defs/bps", "default": 5, "description": "单边不利滑点，单位为基点。" },
+        "leverage": { "$ref": "#/$defs/leverage", "description": "仅用于永续回测。" }
+      }
+    }
+  },
+  "$defs": {
+    "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+    "positiveRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+    "weight": { "type": "number", "minimum": 0, "maximum": 100 },
+    "bps": { "type": "number", "minimum": 0, "exclusiveMaximum": 10000 },
+    "leverage": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
+    "symbol": { "type": "string", "pattern": "^[A-Z0-9]{1,32}USDT$" },
+    "symbols": { "type": "array", "items": { "$ref": "#/$defs/symbol" }, "uniqueItems": true },
+    "demoKey": {
+      "type": "object", "allOf": [{ "$ref": "#/$defs/key" }],
+      "properties": { "BYBIT_NETWORK": { "const": "demo" } }
+    },
+    "mainnetKey": {
+      "type": "object", "allOf": [{ "$ref": "#/$defs/key" }],
+      "properties": { "BYBIT_NETWORK": { "const": "mainnet" } }
+    },
+    "key": {
+      "type": "object", "required": ["BYBIT_NETWORK", "BYBIT_API_KEY"], "additionalProperties": false,
+      "properties": {
+        "BYBIT_NETWORK": { "type": "string", "description": "须与所在环境一致。" },
+        "BYBIT_API_KEY": { "type": "string", "pattern": "^[!-~]*$", "description": "该环境的 API Key。未使用时留空。" },
+        "BYBIT_API_SECRET": { "type": "string", "pattern": "^[!-~]*$", "description": "仅 HMAC 使用。使用 RSA 时留空。" },
+        "BYBIT_API_PRIVATE_KEY_PATH": { "type": "string", "description": "仅 RSA 使用。填写本机私钥路径，可相对项目根目录，切勿粘贴私钥内容。" }
+      }
+    },
+    "auto": {
+      "description": "自动交易设置。修改前请停止相关任务。",
+      "type": "object", "additionalProperties": false,
+      "required": ["enabled", "network", "symbols", "allocation_usdt", "max_order_usdt", "max_daily_usdt", "max_orders_per_day", "max_spread_bps"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": false, "description": "允许提交订单。下单还需显式传入 --submit 和对应网络。" },
+        "network": { "enum": ["demo", "mainnet"], "default": "demo", "description": "demo 使用模拟资金，mainnet 使用真实资金。" },
+        "symbols": { "$ref": "#/$defs/symbols", "description": "交易白名单。空数组将跟随本市场全部自选，包含以后新增的标的。" },
+        "allocation_usdt": { "$ref": "#/$defs/positive", "description": "策略初始资金，首次提交运行后与账本绑定。" },
+        "max_order_usdt": { "$ref": "#/$defs/positive", "description": "单笔名义金额上限，不能超过每日上限。" },
+        "max_daily_usdt": { "$ref": "#/$defs/positive", "description": "每个 UTC 日的名义金额上限，不能超过策略初始资金。" },
+        "max_orders_per_day": { "type": "integer", "minimum": 1, "description": "每日尝试单数上限，拒单、撤单计入。" },
+        "max_spread_bps": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 10000, "description": "最大买卖价差，单位为基点。" },
+        "market": { "const": "linear" },
+        "leverage": { "$ref": "#/$defs/leverage", "description": "永续自动交易杠杆，须与账户设置一致。" }
+      }
+    },
+    "paper": {
+      "description": "手动维护的模拟快照，金额单位为 USDT。",
+      "type": "object", "required": ["cash_usdt", "net_deposits_usdt", "daily_realized_usdt", "weekly_realized_usdt", "positions"],
+      "properties": {
+        "cash_usdt": { "type": "number", "minimum": 0, "description": "模拟现金。永续钱包含已占用保证金。" },
+        "net_deposits_usdt": { "$ref": "#/$defs/positive", "description": "累计净入金。" },
+        "daily_realized_usdt": { "type": "number", "description": "当日已实现盈亏。" },
+        "weekly_realized_usdt": { "type": "number", "description": "当周已实现盈亏。" },
+        "positions": {
+          "type": "object", "propertyNames": { "$ref": "#/$defs/symbol" }, "description": "按交易对填写，永续另需 side。",
+          "additionalProperties": {
+            "type": "object", "required": ["quantity", "average_cost", "entry_date"],
+            "properties": {
+              "quantity": { "$ref": "#/$defs/positive" }, "average_cost": { "$ref": "#/$defs/positive" },
+              "entry_date": { "type": "string", "description": "入场日期 YYYY-MM-DD，不能晚于今天。" }
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "object", "required": ["execution", "universe", "position_sizing", "stop_loss", "loss_limits"],
+      "properties": {
+        "execution": {
+          "type": "object", "required": ["mode", "category", "quote_coin"],
+          "properties": { "mode": { "const": "dry_run" }, "quote_coin": { "const": "USDT" } }
+        },
+        "universe": {
+          "type": "object", "required": ["symbols"],
+          "properties": { "symbols": { "allOf": [{ "$ref": "#/$defs/symbols" }], "type": "array", "minItems": 1, "description": "研究、模拟与默认回测的自选列表。" } }
+        },
+        "position_sizing": {
+          "type": "object", "required": ["max_position_pct_of_account", "max_concurrent_positions", "min_cash_buffer_pct"],
+          "properties": {
+            "max_position_pct_of_account": { "$ref": "#/$defs/ratio", "description": "单仓占权益的比例上限。" },
+            "max_concurrent_positions": { "type": "integer", "minimum": 1, "description": "最多同时持仓数量。" },
+            "min_cash_buffer_pct": { "$ref": "#/$defs/ratio", "description": "最低现金预留比例。" }
+          }
+        },
+        "stop_loss": {
+          "type": "object", "properties": { "hard_stop_pct": { "$ref": "#/$defs/positiveRatio", "description": "硬止损比例，0.07 表示 7%。" } }
+        },
+        "loss_limits": {
+          "type": "object", "required": ["daily_loss_limit_pct_of_account", "weekly_loss_limit_pct_of_account"],
+          "properties": {
+            "daily_loss_limit_pct_of_account": { "$ref": "#/$defs/ratio", "description": "单日亏损上限占账户的比例。" },
+            "weekly_loss_limit_pct_of_account": { "$ref": "#/$defs/ratio", "description": "单周亏损上限占账户的比例。" }
+          }
+        }
+      }
+    },
+    "spotRules": {
+      "type": "object", "allOf": [{ "$ref": "#/$defs/rules" }],
+      "properties": {
+        "execution": { "type": "object", "properties": { "category": { "const": "spot" }, "market": { "const": "spot" } } },
+        "universe": {
+          "type": "object", "properties": {
+            "min_turnover_24h_usdt": { "type": "number", "minimum": 0, "description": "最低 24 小时成交额。" },
+            "trend_filter_enabled": { "type": "boolean" },
+            "trend_filter_lookback_trading_days": { "type": "integer", "minimum": 1, "description": "趋势均线周期，单位为天。" }
+          }
+        },
+        "position_sizing": {
+          "type": "object", "properties": {
+            "technical_position_pct": { "$ref": "#/$defs/ratio", "default": 0.06, "description": "现货日线策略目标仓位，0.06 表示权益的 6%。" }
+          }
+        },
+        "stop_loss": {
+          "type": "object", "required": ["mode"], "properties": {
+            "mode": { "enum": ["fixed", "volatility_scaled"], "description": "固定比例或按波动率调整。" },
+            "volatility_lookback_trading_days": { "type": "integer", "minimum": 1 },
+            "volatility_stdev_multiplier": { "$ref": "#/$defs/positive" },
+            "min_stop_pct": { "$ref": "#/$defs/positiveRatio" }, "max_stop_pct": { "$ref": "#/$defs/positiveRatio" },
+            "fallback_stop_pct": { "$ref": "#/$defs/positiveRatio", "description": "数据不足时的备用止损比例。" }
+          }
+        }
+      }
+    },
+    "strategy": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["legacy", "enhanced"], "description": "原技术策略或增强策略。" },
+        "risk_fraction": { "$ref": "#/$defs/positiveRatio", "default": 0.003, "description": "单笔价格风险预算，0.003 表示权益的 0.3%。" },
+        "filters": {
+          "type": "object", "additionalProperties": false, "description": "增强策略的开仓门槛。",
+          "properties": {
+            "min_adx": { "$ref": "#/$defs/weight", "default": 20, "description": "最低 ADX。" },
+            "min_volume_ratio": { "type": "number", "minimum": 0, "default": 0.8, "description": "相对此前 20 日均量的最低倍数。" },
+            "max_atr_pct": { "$ref": "#/$defs/positiveRatio", "default": 0.08, "description": "ATR 占收盘价的比例达到该值时暂停新仓。" }
+          }
+        },
+        "factors": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "weights": {
+              "type": "object", "additionalProperties": false, "description": "技术因子相对权重，不能全部为 0，合计无需等于 100。",
+              "properties": {
+                "daily": { "$ref": "#/$defs/weight", "default": 25, "description": "日线方向。" },
+                "trend_4h": { "$ref": "#/$defs/weight", "default": 20, "description": "4 小时趋势。" },
+                "momentum_1h": { "$ref": "#/$defs/weight", "default": 10, "description": "小时动量。" },
+                "adx": { "$ref": "#/$defs/weight", "default": 15, "description": "趋势强度。" },
+                "volume": { "$ref": "#/$defs/weight", "default": 10, "description": "量比。" },
+                "separation": { "$ref": "#/$defs/weight", "default": 10, "description": "均线间距。" }
+              }
+            },
+            "adx_full_score": { "type": "number", "exclusiveMinimum": 0, "maximum": 100, "default": 40, "description": "ADX 达到满分的水平。" },
+            "volume_ratio_full_score": { "$ref": "#/$defs/positive", "default": 1.5, "description": "量比达到满分的水平。" },
+            "separation_atr_full_score": { "$ref": "#/$defs/positive", "default": 2, "description": "均线间距达到满分所需的 ATR 倍数。" },
+            "atr_stop_multiplier": { "$ref": "#/$defs/positive", "default": 2, "description": "计算止损距离的 ATR 倍数。" },
+            "min_stop_pct": { "$ref": "#/$defs/positiveRatio", "default": 0.01, "description": "最低止损距离，仍受硬止损上限约束。" },
+            "report_weight_pct": { "type": "number", "minimum": 0, "exclusiveMaximum": 100, "default": 30, "description": "日报权重，30 表示 30%。" }
+          }
+        }
+      }
+    }
+  }
+}

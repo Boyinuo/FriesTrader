@@ -1,11 +1,10 @@
 """Daily orders. Paper proposals never feed the order gateway."""
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
-import json
 import math
 import time
 
-from scripts import live_ledger as ledger, us_close
+from scripts import live_ledger as ledger, project_config, us_close
 from scripts.live_ledger import amount, require
 from scripts.market_rules import load_rules as load_market_rules, storage_market, valid_symbols
 from scripts.markets import LEGACY_PERPS, MARKETS
@@ -61,17 +60,17 @@ def show_skipped(label, symbol, error):
 def settings(state, market="spot", *, migrate=False):
     market = storage_market(market)
     path = state / "auto.json"
-    require(path.is_file(), f"缺少 {path}，请运行 python friestrader.py init。")
-    cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+    require(project_config.available(path), f"缺少 {path}，请运行 python friestrader.py init。")
+    cfg = project_config.section(path)
     limits = {"allocation_usdt", "max_order_usdt", "max_daily_usdt", "max_spread_bps"}
     fields = limits | {"network", "enabled", "symbols", "max_orders_per_day"}
     if market != "spot":
         fields |= {"market", "leverage"}
         require(isinstance(cfg, dict) and cfg.get("market") == market
                 and type(cfg.get("leverage")) is int and 1 <= cfg["leverage"] <= 3,
-                "请检查 auto.json 中的永续市场和杠杆，杠杆须为 1 至 3 的整数。")
+                "请检查 linear.auto 中的永续市场和杠杆，杠杆须为 1 至 3 的整数。")
     require(isinstance(cfg, dict) and set(cfg) == fields and type(cfg["enabled"]) is bool,
-            "请检查 auto.json 的字段、网络和 enabled 开关。")
+            f"请检查 {market}.auto 的字段、网络和 enabled 开关。")
     if cfg["network"] == "testnet":
         require(migrate is True, f"{path} 仍使用旧测试网，请运行 python friestrader.py init 迁移到 Demo 模拟盘。")
         cfg.update(network="demo", enabled=False)
@@ -82,7 +81,7 @@ def settings(state, market="spot", *, migrate=False):
     if cfg["inherit_symbols"]:
         rules = load_market_rules(state / "risk_rules.json", market)
         cfg["symbols"] = rules["universe"]["symbols"].copy()
-    require(valid_symbols(cfg["symbols"]), "请在 auto.json 的 symbols 中填写不重复的 USDT 交易对，或用 [] 跟随全部自选。")
+    require(valid_symbols(cfg["symbols"]), f"请在 {market}.auto.symbols 中填写不重复的 USDT 交易对，或用 [] 跟随全部自选。")
     require(type(cfg["max_orders_per_day"]) is int and cfg["max_orders_per_day"] > 0,
             "每日订单上限 max_orders_per_day 必须为正整数。")
     for name in limits:
@@ -149,7 +148,7 @@ def check_limits(book, row, cfg, cash, planned, *, repeat=False):
 
 
 def check_active(state, cfg, rules, load_rules, network, today):
-    require(cfg["enabled"] and network == cfg["network"], "auto.json 未启用下单或网络不匹配。")
+    require(cfg["enabled"] and network == cfg["network"], "spot.auto 未启用下单或网络不匹配。")
     require(not (state / "AUTO_STOP").exists(), "检测到 AUTO_STOP，已禁止下单。")
     require(settings(state) == cfg and load_rules(state / "risk_rules.json") == rules,
             "配置已变更，已停止本轮交易。")
@@ -191,7 +190,7 @@ def cycle(state, cfg, rules, load_rules, network, *, repeat=False):
         check_active(state, cfg, rules, load_rules, network, today)
     network = validate_network(cfg["network"])
     symbols = cfg["symbols"]
-    require(set(symbols) <= set(rules["universe"]["symbols"]), "自动交易白名单只能包含 risk_rules.json 中的自选交易对。")
+    require(set(symbols) <= set(rules["universe"]["symbols"]), "自动交易白名单只能包含 spot.risk_rules 中的自选交易对。")
     strategy_rules = {**rules, "universe": {**rules["universe"], "symbols": symbols}}
     days = warmup_days(strategy_rules)
     path = state / f"auto-{network}.json"

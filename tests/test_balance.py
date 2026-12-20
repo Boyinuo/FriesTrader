@@ -198,6 +198,15 @@ class BalanceTests(unittest.TestCase):
         self.assertRegex(result.stdout, r"275\.12.*不含(?:可)?借")
         self.assertNotIn("975.89", result.stdout)
 
+    def test_unified_mainnet_balance_sends_only_the_readonly_pair_to_mcp(self):
+        readonly = dict(BYBIT_NETWORK="mainnet", BYBIT_API_KEY="fake-key", BYBIT_API_SECRET="fake-secret")
+        group = dict(readonly=readonly, trading=dict(readonly, BYBIT_API_KEY="trade-only"))
+        config = dict(version=1, credentials=dict(mainnet=group))
+        (self.root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        result, calls = self.launch("ok", configured=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(calls, [WALLET, QUOTA, FUND])
+
     def test_missing_usdt_keeps_wallet_totals(self):
         result, calls = self.launch("no-usdt")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -271,7 +280,7 @@ class DemoBalanceTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         (self.root / "scripts").mkdir()
-        for name in ("bybit_mcp.mjs", "bybit_balance.mjs", "terminal.mjs"):
+        for name in ("bybit_mcp.mjs", "bybit_config.mjs", "bybit_balance.mjs", "terminal.mjs"):
             shutil.copyfile(app.ROOT / "scripts" / name, self.root / "scripts" / name)
         (self.root / "mock.mjs").write_text(DEMO_HTTP, encoding="utf-8")
         (self.root / ".env").write_text(
@@ -304,6 +313,16 @@ class DemoBalanceTests(unittest.TestCase):
             self.assertIn("— USDT", result.stdout)
             self.assertIn("Demo 钱包不提供现货买入额度", result.stdout)
             self.assertNotIn("资金账户", result.stdout)
+
+    def test_unified_demo_balance_uses_only_demo_readonly(self):
+        self.demo.unlink()
+        readonly = dict(BYBIT_NETWORK="demo", BYBIT_API_KEY="demo-only", BYBIT_API_SECRET="demo-secret")
+        group = dict(readonly=readonly, trading=dict(readonly, BYBIT_API_KEY="trade-only"))
+        config = dict(version=1, credentials=dict(demo=group))
+        (self.root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        result, calls = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["?accountType=UNIFIED"])
 
     def test_rsa_signed_usdt_retry_stays_on_demo_when_usdt_is_absent(self):
         source = """

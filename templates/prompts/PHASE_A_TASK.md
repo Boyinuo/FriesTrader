@@ -2,8 +2,8 @@
 
 _Part of [FriesTrader](https://github.com/YizhiSong/FriesTrader), Copyright (c) 2026 Yizhi Song, MIT License._
 
-Work read-only in `.friestrader/`. Read `risk_rules.json` and
-`paper_account.json` fresh. Use the launcher's UTC `date` (`YYYY-MM-DD`)
+Work read-only in `.friestrader/`. Use the launcher's supplied
+`risk_rules` and `paper_account` objects and UTC `date` (`YYYY-MM-DD`)
 and `timestamp` (`HH:mm:ss`) on every record. The market runs every day.
 Only the launcher writes files. Never change directories, run Git, delegate,
 access credentials, query a private account or preview, submit or cancel
@@ -23,7 +23,7 @@ runs. Never invent prices, candles, events, sources or a successful result.
 ## Step 1 — Screen the configured pairs and paper holdings
 
 Combine `universe.symbols` (e.g. `BTCUSDT`, `ETHUSDT`) with the open pairs
-in the `positions` mapping of `paper_account.json` (positive `quantity`).
+in the `positions` mapping of `paper_account` (positive `quantity`).
 Deduplicate by symbol.
 Keep every held pair visible even if it fails a new-entry filter.
 
@@ -89,7 +89,7 @@ first. Mark any budget skips in `screened`. Research only those selected.
 
 For a held pair, find its latest prior `thesis` in local `history/`
 snapshots, newest first. Stop at the holding's UTC `entry_date` in
-`paper_account.json`. Recheck open concerns and rate conviction afresh.
+`paper_account`. Recheck open concerns and rate conviction afresh.
 Never reuse old quotes or ratings.
 
 Check dated project disclosures, protocol updates, exchange notices,

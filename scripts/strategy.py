@@ -9,6 +9,9 @@ import re
 from statistics import fmean, stdev
 
 
+DEFAULT_TECHNICAL_POSITION = 0.06
+
+
 def _number(value, name, *, low=None, high=None, positive=False):
     if (type(value) not in (float, int) or not math.isfinite(value)
             or (positive and value <= 0) or (low is not None and value < low)
@@ -64,6 +67,8 @@ def warmup_days(rules):
             seen.add(gain)
         sizing, signals = rules["position_sizing"], rules["signal_thresholds"]
         _window(sizing, "max_concurrent_positions")
+        _number(sizing.get("technical_position_pct", DEFAULT_TECHNICAL_POSITION),
+                "technical_position_pct", low=0, high=1)
         _number(sizing["max_position_pct_of_account"], "max_position_pct_of_account", low=0, high=1)
         _number(sizing["min_cash_buffer_pct"], "min_cash_buffer_pct", low=0, high=1)
         _number(universe["min_turnover_24h_usdt"], "min_turnover_24h_usdt", low=0)
@@ -183,8 +188,8 @@ def decide(rules, bars, positions, cash, prices, daily_pnl, weekly_pnl, deposits
     slots = sizing["max_concurrent_positions"] - len(positions)
     value = cash + sum(p["quantity"] * prices[s] for s, p in positions.items())
     available = cash - value * sizing["min_cash_buffer_pct"]
-    # Phase A classifies purely technical evidence as low conviction. No top-ups.
-    amount = math.floor(value * min(0.06, sizing["max_position_pct_of_account"]) * 100) / 100
+    target = sizing.get("technical_position_pct", DEFAULT_TECHNICAL_POSITION)
+    amount = math.floor(value * min(target, sizing["max_position_pct_of_account"]) * 100) / 100
     if slots <= 0 or amount <= 0 or amount > available:
         return []
     ranked = []

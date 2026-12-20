@@ -32,8 +32,8 @@ export function bybitTransport(network) {
         console.error(errorLabel('Bybit MCP 完整性检查失败，服务已停止。请核对安装包。'));
       } else if (line.includes('Upgrade Required')) {
         console.error(errorLabel('Bybit MCP 版本过旧，请更新依赖后重试。'));
-      } else if (line.includes('.env')) {
-        console.error(errorLabel('请运行 python friestrader.py check 检查项目的 .env 配置。'));
+      } else if (line.includes('.env') || line.includes('config.json')) {
+        console.error(errorLabel('请运行 python friestrader.py check 检查项目配置。'));
       }
     });
   }

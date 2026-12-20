@@ -11,7 +11,7 @@ from scripts import auto_trade, live_ledger as ledger, markets, perp_closes, per
 from scripts.live_ledger import amount, require
 from scripts.market_data import InsufficientHistory, MissingMarketData, load_bars, load_recent_windows
 from scripts.networks import validate_network
-from scripts.perp_strategy import (DAILY_HISTORY, INTRADAY_HISTORY, MARGIN_FRACTION, WARMUP,
+from scripts.perp_strategy import (DAILY_HISTORY, DEFAULT_RISK, INTRADAY_HISTORY, MARGIN_FRACTION, WARMUP,
                                    analyze, blended_score, signal, stop_fraction)
 from scripts.terminal import (action_label, display_width, error_text, highlight, network_label,
                               pad_cell, paint, signed_value)
@@ -64,7 +64,7 @@ def portfolio(book, today):
 
 
 def snapshots(market, symbols, today, *, network="mainnet", held=None, enhanced=False,
-              as_of=None, filters=None):
+              as_of=None, filters=None, factors=None):
     validate_network(network)
     as_of = as_of or datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
     require(as_of.date() == today and as_of.utcoffset() == timedelta(0), "行情日期或时区不符")
@@ -85,7 +85,7 @@ def snapshots(market, symbols, today, *, network="mainnet", held=None, enhanced=
                     windows = load_recent_windows(symbol, as_of, INTRADAY_HISTORY, network=network)
                 except (ValueError, OSError):
                     windows = None
-                analysis = analyze(series, *(windows or ()), filters=filters)
+                analysis = analyze(series, *(windows or ()), filters=filters, factors=factors)
                 analysis["as_of"] = as_of.isoformat(timespec="seconds")
                 if windows is None:
                     analysis.update(entry=False, reason="小时线不可用，暂停开仓")
@@ -116,15 +116,16 @@ def snapshots(market, symbols, today, *, network="mainnet", held=None, enhanced=
 
 def apply_research(data, report, rules, *, pending=False):
     """Only public US stock metadata can associate a validated report with a contract."""
+    factors = rules.get("strategy", {}).get("factors")
     for snap in data.values():
         screen = us_close.screen(snap["instrument"], report, pending=pending)
         info = snap.get("analysis")
         if screen:
             snap["screen"] = screen
         if info:
-            snap["stop"] = stop_fraction(info, rules["stop_loss"]["hard_stop_pct"])
+            snap["stop"] = stop_fraction(info, rules["stop_loss"]["hard_stop_pct"], factors=factors)
             bias = screen["bias"] if screen and not screen["block"] else 0
-            score = blended_score(info["score"], bias)
+            score = blended_score(info["score"], bias, factors=factors)
             # Preserve integer output while ranking before rounding.
             snap["score"] = int(dec(score).to_integral_value(rounding=ROUND_HALF_UP))
             snap["rank_strength"] = abs(score)
@@ -319,7 +320,7 @@ def plan(book, account, data, rules, cfg, today, *, repeat=False, funding_ok=Tru
         if not pos:
             budget = min(budget, target, free / (Decimal(1) / leverage + FEE_RESERVE))
             if enhanced:
-                risk = dec(strategy.get("risk_fraction", 0.003))
+                risk = dec(strategy.get("risk_fraction", DEFAULT_RISK))
                 budget = min(budget, equity * risk / _stop(snap, rules),
                              _opening_cap(book, today, rows, cfg))
                 if budget <= 0:
@@ -527,7 +528,7 @@ def sync_funding(path, book):
 
 
 def check_active(state, cfg, rules, load_rules, network, today):
-    require(cfg["enabled"] and cfg["network"] == network, "auto.json 未启用下单或网络不匹配。")
+    require(cfg["enabled"] and cfg["network"] == network, "linear.auto 未启用下单或网络不匹配。")
     require(not (state.parent / "AUTO_STOP").exists(), "检测到 AUTO_STOP，已禁止下单。")
     # The same contract has different order IDs in the unified and legacy ledgers.
     # Check under the run lock before private access and again before each submission.
@@ -597,7 +598,7 @@ def cycle(state, cfg, rules, load_rules, network, *, repeat=False, defer=False, 
     if private:
         check_active(state, cfg, rules, load_rules, network, today)
     require(market == rules["execution"]["market"] and set(symbols) <= set(rules["universe"]["symbols"]),
-            "自动交易市场和合约白名单须与 risk_rules.json 中的市场及自选相符。")
+            "自动交易市场和合约白名单须与 linear.risk_rules 中的市场及自选相符。")
     network = validate_network(cfg["network"])
     path = state / f"auto-{network}.json"
     funding_error = None
@@ -636,8 +637,8 @@ def cycle(state, cfg, rules, load_rules, network, *, repeat=False, defer=False, 
     def quotes():
         auto_trade.check_day(today)
         start = time.monotonic()
-        options = (dict(enhanced=True, as_of=auto_trade.utcnow(),
-                        filters=rules["strategy"].get("filters")) if enhanced else {})
+        options = (dict(enhanced=True, as_of=auto_trade.utcnow(), filters=rules["strategy"].get("filters"),
+                        factors=rules["strategy"].get("factors")) if enhanced else {})
         current = snapshots(market, symbols, today, network=network, held=held, **options)
         if private:
             for symbol in current:

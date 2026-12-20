@@ -7,6 +7,10 @@ import subprocess
 
 # The gateway and standalone spot calculator expose a JSON interface used by other tools.
 _MESSAGES = {
+    "Check config.json credentials, private key and explicit BYBIT_NETWORK=demo":
+        "请检查根目录 config.json 的格式、credentials.demo.trading 中的密钥、私钥路径和 BYBIT_NETWORK=demo",
+    "Check config.json credentials, private key and explicit BYBIT_NETWORK=mainnet":
+        "请检查根目录 config.json 的格式、credentials.mainnet.trading 中的密钥、私钥路径和 BYBIT_NETWORK=mainnet",
     "Check .env.trading.demo credentials, private key and explicit BYBIT_NETWORK=demo":
         "请核对 .env.trading.demo 的模拟盘交易密钥、私钥路径和 BYBIT_NETWORK=demo",
     "Check .env.trading credentials, private key and explicit BYBIT_NETWORK=mainnet":

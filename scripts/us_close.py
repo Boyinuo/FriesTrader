@@ -11,11 +11,12 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from scripts import project_config
 from scripts.terminal import paint
 from scripts.us_sessions import previous_session
 
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "US_CLOSE_PROMPT.md"
+TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "prompts" / "US_CLOSE_PROMPT.md"
 RISKS = ("低", "中", "中高", "高")
 STOCK_HIGH_RISK = "日报提示个股高风险"
 TIMEOUT = 1200
@@ -120,9 +121,9 @@ def validate(data, day):
 def _watchlist(root):
     # Never send the raw config, account, positions, network, ledger or order limits.
     path = root / "linear" / "risk_rules.json"
-    if not path.is_file():
+    if not project_config.available(path):
         return []
-    rules = json.loads(path.read_text(encoding="utf-8-sig"))
+    rules = project_config.section(path)
     _require(isinstance(rules, dict) and isinstance(rules.get("universe"), dict)
              and isinstance(rules["universe"].get("symbols"), list), "永续自选配置无效")
     symbols = rules["universe"]["symbols"]

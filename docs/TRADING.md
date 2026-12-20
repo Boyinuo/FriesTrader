@@ -2,21 +2,21 @@
 
 本页介绍默认的 `spot` 市场。加密货币、美股与商品永续统一使用 `--market linear`，共用一份永续风控、启用开关和订单账本。现货设置与永续设置相互独立。详见[永续合约使用指南](PERPETUALS.md)。
 
-在项目根目录用 PowerShell 执行。回测只需 Python 3.10+。现货研究、预览和自动交易会触发共享的[美股收盘日报](README.md#美股收盘日报)，生成日报需要登录 Codex CLI。美股筛选不改变现货订单。签名请求另需 Node.js 20.6+。运行一次 `python friestrader.py init` 补齐配置并将旧测试网配置迁移为 Demo，下单开关随迁移关闭。原账户密钥和交易账本不会被复制到新环境。
+在项目根目录用 PowerShell 执行。回测只需 Python 3.10+。现货研究、预览和自动交易会触发共享的[美股收盘日报](../README.md#美股收盘日报)，生成日报需要登录 Codex CLI。美股筛选不改变现货订单。签名请求另需 Node.js 20.6+。运行一次 `python friestrader.py init` 创建或导入[本地配置](../README.md#本地配置)。现货参数在根目录 `config.json` 的 `spot` 中。
 
-**只有显式提交命令会下单。** `auto` 默认仅访问公开行情。`auto --submit demo` 使用虚拟资金，`auto --submit mainnet` 会动用真实资金。`demo` 子命令用于离线示例。请保持 `risk_rules.json` 的 `execution.mode` 为 `dry_run`。
+**只有显式提交命令会下单。** `auto` 默认仅访问公开行情。`auto --submit demo` 使用虚拟资金，`auto --submit mainnet` 会动用真实资金。`demo` 子命令用于离线示例。请保持 `spot.risk_rules.execution.mode` 为 `dry_run`。
 
 ## 历史回测
 
-离线演示使用一年的虚构数据。第二条命令会下载 [Bybit 公开日线](https://bybit-exchange.github.io/docs/v5/market/kline)，不读取交易凭据。
+离线演示使用一年的虚构数据。第二条命令会下载 [Bybit 公开日线](https://bybit-exchange.github.io/docs/v5/market/kline)，无需交易凭据。
 
 ```powershell
 python friestrader.py backtest --demo
 python friestrader.py backtest --start 2025-01-01 --end 2025-12-31 --symbols BTCUSDT ETHUSDT --cash 10000 --fee-bps 10 --slippage-bps 5
 ```
 
-- 日期含首尾，使用 UTC，只能到昨天。默认资金 10,000 USDT，单边手续费 10 个基点（0.10%），单边不利滑点 5 个基点（0.05%）。可调整为自己的成本假设。
-- 未传 `--symbols` 时使用 `.friestrader/risk_rules.json` 的自选列表。未初始化时回退到项目根目录模板。回测始终使用主网公开数据、本地 CSV 或指定的虚构数据，不受 `.env` 影响。
+- 日期含首尾，使用 UTC，只能到昨天。`config.json` 的 `backtest` 中，`cash` 默认 10,000 USDT，单边手续费 `fee_bps` 默认 10 个基点（0.10%），单边不利滑点 `slippage_bps` 默认 5 个基点（0.05%）。显式命令行参数只覆盖本次回测。
+- 未传 `--symbols` 时使用 `spot.risk_rules.universe.symbols` 的自选列表。未初始化时使用[默认风控模板](../templates/risk_rules.json)。回测始终使用主网公开数据、本地 CSV 或指定的虚构数据。
 - 结果保存在每次独立的 `.test/backtests/spot/<UTC 时间>/`。在浏览器打开 `report.html` 查看中文指标、资金和回撤曲线、触发原因及成交明细。原始输入见 `candles.csv`，按日权益见 `equity.csv`，模拟成交见 `trades.csv`，指标、参数和规则快照见 `summary.json`。
 
 要复现刚才的结果，可以用相同规则、交易对、日期和交易成本，重新读取输出的日线。
@@ -36,10 +36,10 @@ python friestrader.py backtest --csv "$($report.FullName)/candles.csv" --start 2
 
 ## 共用的日线规则
 
-[策略实现](scripts/strategy.py) 从本地风控配置读取参数，不读取 AI 研究报告、手工模拟账户或交易预览。默认执行以下规则。
+[策略实现](../scripts/strategy.py) 从 `spot.risk_rules` 读取参数，不使用 AI 研究报告、手工模拟账户或交易预览。默认执行以下规则。
 
 1. 未持有的币种要求前一日成交额至少 100 万 USDT、收盘不低于 200 日均线、60 日动量为正。在此基础上，60 日涨幅达到 10%、前日成交量达到再前 30 日均量的 2 倍、收盘距 52 周高点不超过 3%，满足一项即可。
-2. 开仓价格高于前收 3% 以上或高于 20 日均价 10% 以上时跳过。按 60 日动量从高到低排序，按权益的 6% 与配置的单币上限取较小值，保留现金缓冲并限制持仓数。不加仓。
+2. 开仓价格高于前收 3% 以上或高于 20 日均价 10% 以上时跳过。按 60 日动量从高到低排序。`spot.risk_rules.position_sizing.technical_position_pct` 指定目标仓位占权益的比例，默认 `0.06`（6%）。实际仓位取该比例与单币上限的较小值，保留现金缓冲并限制持仓数。不加仓。
 3. 已持有币种先检查动态止损，再检查前收跌破趋势均线，最后按盈利档位依次计算止盈数量。同日多档合并为一单。止盈后跟踪入场以来已收盘日线的最高价。任一卖出信号出现时，本轮均不开新仓。
 4. 亏损限额以策略初始资金和策略已实现盈亏计算，按 UTC 日和周一开始的自然周重置。回测每天只决策一次，开盘时当日已实现盈亏通常为零，单日限额无法在回测中触发盘中保护。
 
@@ -49,16 +49,17 @@ python friestrader.py backtest --csv "$($report.FullName)/candles.csv" --start 2
 
 ```powershell
 python friestrader.py init
+python friestrader.py config
 python friestrader.py auto
 ```
 
-预览使用 [auto.example.json](auto.example.json) 初始化的 `.friestrader/auto.json` 和对应环境的策略账本。它不会查询私人账户、检查密钥权限或写订单。若未持仓交易对的日线不足 364 天，程序会提示并跳过该交易对。缺少持仓所需行情时会中止，不跨环境补价。
+预览使用 `config.json` 中的 `spot.auto` 和对应环境的策略账本。全新安装时，下表各项取自[现货交易模板](../templates/auto.example.json)。预览不会查询私人账户、检查密钥权限或写订单。若未持仓交易对的日线不足 364 天，程序会提示并跳过该交易对。缺少持仓所需行情时会中止，不跨环境补价。
 
 | 本地配置项 | 初始值 | 含义 |
 | --- | --- | --- |
 | `enabled` | `false` | 关闭提交，开启后仍需传 `--submit` 和对应网络 |
 | `network` | `demo` | 公开行情与提交目标共用，主网为 `mainnet` |
-| `symbols` | BTCUSDT、ETHUSDT | 非空数组限定为列出的自选标的。`[]` 跟随本市场 `risk_rules.json` 的全部自选，含后续新增标的。停用提交请将 `enabled` 设为 `false` |
+| `symbols` | BTCUSDT、ETHUSDT | 非空数组限定为列出的自选标的。`[]` 跟随 `spot.risk_rules.universe.symbols` 的全部自选，含后续新增标的。停用提交请将 `enabled` 设为 `false` |
 | `allocation_usdt` | 100 | 策略初始资金，首次提交运行后与账本绑定，不发生资金划转 |
 | `max_order_usdt` | 15 | 单笔限价乘数量的上限，买卖都受限 |
 | `max_daily_usdt` | 30 | 每个 UTC 日尝试订单的限价名义金额合计上限 |
@@ -70,8 +71,8 @@ python friestrader.py auto
 ### 配置 Demo 模拟盘
 
 1. 登录 Bybit 主站，切换到[模拟交易](https://bybit-exchange.github.io/docs/v5/demo)，在模拟账户创建专用 API Key。只开放必要的读取与现货交易权限。避免与手工交易、借款和其他交易机器人共用账户。关闭第三币种手续费抵扣，当前仅能核算基础币和 USDT 手续费。
-2. 在根目录的 `.env.trading.demo` 中保留 `BYBIT_NETWORK=demo`，填写 `BYBIT_API_KEY`，再填 HMAC 的 `BYBIT_API_SECRET` 或 RSA 的 `BYBIT_API_PRIVATE_KEY_PATH`。RSA 使用至少 2048 位的未加密 PEM。保护好本地文件，Git 忽略规则不提供访问控制。`.env.demo` 用于只读余额查询，交易命令不会读取它。
-3. 核对 `.friestrader/auto.json` 的资金和限额，保持 `network` 为 `demo`。先看公开预览，确认要模拟下单后才将 `enabled` 改为 `true`。`--submit demo` 提交模拟订单，`--sync demo` 只对账。
+2. 在 `config.json` 的 `credentials.demo.trading` 中保留 `"BYBIT_NETWORK": "demo"`，填写 `BYBIT_API_KEY`，再填 HMAC 的 `BYBIT_API_SECRET` 或 RSA 的 `BYBIT_API_PRIVATE_KEY_PATH`。RSA 使用至少 2048 位的未加密 PEM。保护好本地文件，Git 忽略规则不提供访问控制。`credentials.demo.readonly` 仅用于余额查询。
+3. 核对 `spot.auto` 的资金和限额，保持 `network` 为 `demo`。先看公开预览，确认要模拟下单后才将 `enabled` 改为 `true`。`--submit demo` 提交模拟订单，`--sync demo` 只对账。
 
 ```powershell
 python friestrader.py auto
@@ -93,7 +94,7 @@ python friestrader.py auto --market spot --submit demo --continuous
 
 ### 主网与定时运行
 
-**主网会真实买卖，存在资金损失风险。** 停止模拟交易进程，使用独立主网账户与专用交易凭据。按[主网交易模板](.env.trading.example)创建 `.env.trading` 并声明 `BYBIT_NETWORK=mainnet`，将 `auto.json` 设为 `network="mainnet"` 并明确启用。核对 `python friestrader.py auto` 输出。单次实盘命令为 `python friestrader.py auto --submit mainnet`。切换环境时不要混用密钥。
+**主网会真实买卖，存在资金损失风险。** 停止模拟交易进程，使用独立主网账户与专用交易凭据。在 `credentials.mainnet.trading` 填写主网凭据，保留 `"BYBIT_NETWORK": "mainnet"`。将 `spot.auto.network` 设为 `"mainnet"` 并明确启用 `spot.auto.enabled`。核对 `python friestrader.py auto` 输出。单次实盘命令为 `python friestrader.py auto --submit mainnet`。切换环境时不要混用密钥。
 
 在提交命令末尾加 `--daily` 可**立即运行一次**，随后保持进程在前台，每天 UTC 00:01（北京时间 08:01）再运行。不会安装系统服务，关闭终端、关机或报错退出后不会自动恢复。睡眠期间错过的历史日期不会补单。单次提交和 `--daily` 在同一网络每个 UTC 日最多执行一轮，每个交易对最多尝试一单。无信号或订单被限额拦截也可能用完当日轮次。
 

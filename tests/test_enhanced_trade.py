@@ -83,7 +83,8 @@ class EnhancedTradeTests(unittest.TestCase):
         with patch.object(perp_trade, "load_bars", return_value=daily) as days, \
                 patch.object(perp_trade, "load_recent_windows", side_effect=get_hours) as hours, \
                 patch.object(perp_trade.markets, "quote", side_effect=self.quote):
-            data = perp_trade.snapshots("linear", symbols, DAY, network="demo", held=self.held, enhanced=True)
+            data = perp_trade.snapshots("linear", symbols, DAY, network="demo", held=self.held, enhanced=True,
+                                        factors=self.rules["strategy"].get("factors"))
         for s in symbols:
             days.assert_any_call([s], (DAY - timedelta(days=DAILY_HISTORY)).isoformat(), "2025-03-19",
                                  network="demo", market="linear", required_from="2025-02-28")
@@ -94,6 +95,18 @@ class EnhancedTradeTests(unittest.TestCase):
         perp_trade.apply_research(data, research, self.rules)
         account = (D(1000), self.held, D(0), D(0))
         return perp_trade.plan(self.book, account, data, self.rules, self.cfg, DAY, **options)
+
+    def test_custom_scoring_and_stop_in_preview(self):
+        self.rules["strategy"].update(risk_fraction=.0004,
+                                      factors=dict(atr_stop_multiplier=4, volume_ratio_full_score=2,
+                                                   report_weight_pct=0))
+        data = self.snapshots(APPLE)
+        rows, _ = self.plan(data, report(("AAPL", -100, "低")))
+        self.assertEqual(data[APPLE]["analysis"]["score"], 94)
+        self.assertEqual(data[APPLE]["score"], 94)
+        self.assertEqual(data[APPLE]["stop"], .04)
+        self.assertEqual(D(rows[0]["price"]) * D(rows[0]["qty"]), D(10))
+        self.assertEqual(self.plan(data, report(("AAPL", 100, "高")))[0], [])
 
     def test_ranks_by_strength_then_report_bias_without_changing_direction(self):
         self.rules["position_sizing"]["max_concurrent_positions"] = 1
@@ -243,6 +256,7 @@ class EnhancedTradeTests(unittest.TestCase):
 
     def test_pending_report_never_delays_stop_and_preview_requotes_after_wait(self):
         self.cfg.update(symbols=[APPLE])
+        self.rules["strategy"]["factors"] = {"volume_ratio_full_score": 2}
         self.held[APPLE] = dict(quantity=D(".25"), average_cost=D(100), side="long")
         stamp = datetime.fromisoformat(DAY.isoformat()).replace(tzinfo=timezone.utc)
         for immediate_stop in (True, False):
@@ -263,6 +277,8 @@ class EnhancedTradeTests(unittest.TestCase):
                 perp_trade.cycle(Path("state/linear"), self.cfg, self.rules, None, None)
                 start.assert_called_once_with(Path("state"), DAY)
                 self.assertEqual(fetch.call_count, len(quotes))
+                for request in fetch.call_args_list:
+                    self.assertEqual(request.kwargs["factors"], self.rules["strategy"]["factors"])
                 self.assertEqual(job.result.called, not immediate_stop)
                 closing, = show.call_args.args[1]
                 self.assertEqual(closing["reason"], "stop_loss")

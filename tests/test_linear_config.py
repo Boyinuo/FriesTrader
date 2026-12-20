@@ -27,7 +27,7 @@ class LinearConfigTests(unittest.TestCase):
         stack.enter_context(patch("scripts.market_data.urlopen", side_effect=AssertionError("Unexpected network")))
         stack.enter_context(patch("subprocess.run", side_effect=AssertionError("Unexpected subprocess")))
         stack.enter_context(redirect_stdout(StringIO()))
-        self.template = json.loads((app.ROOT / "paper_account.json").read_bytes())
+        self.template = json.loads((app.TEMPLATES / "paper_account.json").read_bytes())
 
     def legacy(self, name, symbols, *, cash=1000, **kwargs):
         folder = self.root / name
@@ -46,7 +46,7 @@ class LinearConfigTests(unittest.TestCase):
         self.legacy("stock-perp", ["ANTUSDT", "XAUUSDT", "BTCUSDT"])
         (old / "auto-testnet.json").write_bytes(b"old ledger")
         originals = {p: p.read_bytes() for p in self.root.rglob("*.json")}
-        app.init()
+        app.init_legacy()
         cfg = auto_trade.settings(self.target, "linear")
         self.assertEqual(cfg["symbols"], ["ETHUSDT", "BTCUSDT", "ANTUSDT", "XAUUSDT"])
         self.assertTrue(cfg["inherit_symbols"])
@@ -61,7 +61,7 @@ class LinearConfigTests(unittest.TestCase):
         rules["universe"]["symbols"].append("SOLUSDT")
         write(path, rules)
         (old / "risk_rules.json").write_text("stale file", encoding="utf-8")
-        app.init()
+        app.init_legacy()
         self.assertEqual(auto_trade.settings(self.target, "linear")["symbols"], rules["universe"]["symbols"])
 
     def test_explicit_permissions_and_tighter_limits_survive(self):
@@ -72,7 +72,7 @@ class LinearConfigTests(unittest.TestCase):
         rules = app.load_rules(old / "risk_rules.json", "crypto-perp")
         rules["position_sizing"].update(min_cash_buffer_pct=.25, max_concurrent_positions=2)
         write(old / "risk_rules.json", rules)
-        app.init()
+        app.init_legacy()
         cfg = auto_trade.settings(self.target, "linear")
         self.assertEqual(cfg["symbols"], ["ETHUSDT", "BTCUSDT", "ANTUSDT"])
         self.assertFalse(cfg["inherit_symbols"] or cfg["enabled"])
@@ -83,7 +83,7 @@ class LinearConfigTests(unittest.TestCase):
         self.assertIn("XAUUSDT", migrated["universe"]["symbols"])
 
     def test_init_migrates_only_old_network_and_never_reuses_old_ledger(self):
-        app.init()
+        app.init_legacy()
         for folder in (self.root, self.target):
             path = folder / "auto.json"
             cfg = json.loads(path.read_bytes())
@@ -93,7 +93,7 @@ class LinearConfigTests(unittest.TestCase):
             (folder / "auto-testnet.json").write_bytes(b"old ledger")
             with self.assertRaisesRegex(ValueError, "init"):
                 auto_trade.settings(folder, "linear" if folder == self.target else "spot")
-        app.init()
+        app.init_legacy()
         for folder in (self.root, self.target):
             cfg = json.loads((folder / "auto.json").read_bytes())
             self.assertEqual((cfg["network"], cfg["enabled"], cfg["symbols"], cfg["max_order_usdt"]),
@@ -102,7 +102,7 @@ class LinearConfigTests(unittest.TestCase):
             self.assertFalse((folder / "auto-demo.json").exists())
 
     def test_init_keeps_existing_mainnet_and_demo_files_byte_identical(self):
-        app.init()
+        app.init_legacy()
         saved = {}
         for folder, network in ((self.root, "mainnet"), (self.target, "demo")):
             path = folder / "auto.json"
@@ -110,17 +110,17 @@ class LinearConfigTests(unittest.TestCase):
             (folder / f"auto-{network}.json").write_bytes(b"original")
             for file in folder.glob("auto*.json"):
                 saved[file] = file.read_bytes()
-        app.init()
+        app.init_legacy()
         self.assertEqual(saved, {file: file.read_bytes() for file in saved})
 
     def test_conflicting_simulations_do_not_silently_drop_or_add_balances(self):
         self.legacy("crypto-perp", ["ETHUSDT"], cash=950)
         self.legacy("stock-perp", ["ANTUSDT"], cash=800)
         with self.assertRaisesRegex(ValueError, "paper_account"):
-            app.init()
+            app.init_legacy()
         self.assertEqual(list(self.target.glob("*.json")), [])
         write(self.target / "paper_account.json", dict(self.template, cash_usdt=750))
-        app.init()
+        app.init_legacy()
         self.assertEqual(app.load_account("linear")["cash_usdt"], 750)
         self.assertEqual(auto_trade.settings(self.target, "linear")["symbols"], ["ETHUSDT", "ANTUSDT"])
 
@@ -131,5 +131,5 @@ class LinearConfigTests(unittest.TestCase):
             with self.subTest(symbols=invalid):
                 write(old / "auto.json", dict(auto, symbols=invalid))
                 with self.assertRaises(ValueError):
-                    app.init()
+                    app.init_legacy()
                 self.assertFalse((self.target / "auto.json").exists())

@@ -4,6 +4,7 @@ import { createHash, createHmac, createPrivateKey, sign } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { credentialGroup, readConfig } from './bybit_config.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hosts = { demo: 'https://api-demo.bybit.com', mainnet: 'https://api.bybit.com' };
@@ -38,33 +39,46 @@ function check(ok, message = 'Invalid Bybit response') {
   if (!ok) throw new SafeError(message);
 }
 
+function legacyCredentials(filename) {
+  const settings = Object.create(null);
+  const file = readFileSync(resolve(root, filename), 'utf8');
+  for (const raw of file.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([A-Z_]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#'"]*))\s*(?:#.*)?$/.exec(line);
+    check(match && fields.includes(match[1]) && !Object.hasOwn(settings, match[1]));
+    const [, name, double, single, bare] = match;
+    settings[name] = double ?? single ?? bare;
+  }
+  return settings;
+}
+
 function credentials(network) {
-  const filename = network === 'demo' ? '.env.trading.demo' : '.env.trading';
-  const invalid = `Check ${filename} credentials, private key and explicit BYBIT_NETWORK=${network}`;
+  let filename = 'config.json';
   try {
-    const settings = Object.create(null);
-    const file = readFileSync(resolve(root, filename), 'utf8');
-    for (const raw of file.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || line.startsWith('#')) continue;
-      const match = /^([A-Z_]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#'"]*))\s*(?:#.*)?$/.exec(line);
-      check(match && fields.includes(match[1]) && !Object.hasOwn(settings, match[1]), invalid);
-      const [, name, double, single, bare] = match;
-      settings[name] = double ?? single ?? bare;
-    }
+    const config = readConfig();
+    if (!config) filename = network === 'demo' ? '.env.trading.demo' : '.env.trading';
+    const settings = config ? credentialGroup(config, network, 'trading') : legacyCredentials(filename);
     const { BYBIT_API_KEY: key, BYBIT_API_SECRET: secret, BYBIT_API_PRIVATE_KEY_PATH: pem } = settings;
-    check(settings.BYBIT_NETWORK === network, invalid);
-    check(key && /^[!-~]+$/.test(key) && Boolean(secret) !== Boolean(pem), invalid);
+    check(settings.BYBIT_NETWORK === network);
+    check(key && /^[!-~]+$/.test(key) && Boolean(secret) !== Boolean(pem));
     const keyId = createHash('sha256').update(network + ':' + key).digest('hex');
+    // An in-flight request must not switch sources or sign with a removed credential.
+    const unified = Boolean(config);
+    const matches = current => {
+      if (!current || !unified) return Boolean(current) === unified;
+      const fresh = credentialGroup(current, network, 'trading');
+      return fields.every(field => fresh[field] === settings[field]);
+    };
     if (secret) {
-      check(/^[!-~]+$/.test(secret), invalid);
-      return { key, keyId, signature: text => createHmac('sha256', secret).update(text).digest('hex') };
+      check(/^[!-~]+$/.test(secret));
+      return { key, keyId, matches, signature: text => createHmac('sha256', secret).update(text).digest('hex') };
     }
     const rsa = createPrivateKey({ key: readFileSync(resolve(root, pem)), format: 'pem' });
-    check(rsa.asymmetricKeyType === 'rsa' && rsa.asymmetricKeyDetails.modulusLength >= 2048, invalid);
-    return { key, keyId, signature: text => sign('sha256', Buffer.from(text), rsa).toString('base64') };
+    check(rsa.asymmetricKeyType === 'rsa' && rsa.asymmetricKeyDetails.modulusLength >= 2048);
+    return { key, keyId, matches, signature: text => sign('sha256', Buffer.from(text), rsa).toString('base64') };
   } catch {
-    throw new SafeError(invalid);
+    throw new SafeError(`Check ${filename} credentials, private key and explicit BYBIT_NETWORK=${network}`);
   }
 }
 
@@ -138,20 +152,28 @@ function units(text, positive = true) {
   return BigInt(integer + fraction.padEnd(32, '0'));
 }
 
-function authorizedSymbols(symbols, market, read) {
-  // Only an explicit [] selects the current market's own watchlist.
+function authorizedMarket(auth, market, read, requireUniverse = false) {
+  // Re-read one consistent snapshot for every check, including the final pre-POST check.
+  const current = readConfig();
+  check(auth.matches(current));
+  const section = current?.[market ?? 'spot'];
+  const cfg = current ? section.auto : JSON.parse(read('auto.json'));
+  let { symbols } = cfg;
   check(Array.isArray(symbols));
-  if (!symbols.length) {
-    const { execution, universe } = JSON.parse(read('risk_rules.json'));
+  if (current || requireUniverse || !symbols.length) {
+    const { execution, universe } = current ? section.risk_rules : JSON.parse(read('risk_rules.json'));
     check(execution?.mode === 'dry_run' && execution.quote_coin === 'USDT'
       && execution.category === (market ? 'linear' : 'spot')
       && (market ? execution.market === market : [undefined, 'spot'].includes(execution.market)));
     if (market) check(validLeverage(execution.leverage));
-    symbols = universe?.symbols;
+    const watchlist = universe?.symbols;
+    check(Array.isArray(watchlist) && watchlist.length && watchlist.every(validSymbol)
+      && new Set(watchlist).size === watchlist.length && symbols.every(s => watchlist.includes(s)));
+    // Only an explicit [] selects the current market's own watchlist.
+    if (!symbols.length) symbols = watchlist;
   }
-  check(Array.isArray(symbols) && symbols.length && symbols.every(validSymbol)
-    && new Set(symbols).size === symbols.length);
-  return symbols;
+  check(symbols.every(validSymbol) && new Set(symbols).size === symbols.length);
+  return { cfg, symbols };
 }
 
 function orderLinkId(parts) {
@@ -183,18 +205,17 @@ function checkDailyAttempts(attempts, { network, market, keyId }, today) {
   }
 }
 
-function authorizeCreate(input) {
+function authorizeCreate(input, auth) {
   const { network, symbol, keyId, market } = input;
   const state = resolve(root, '.friestrader');
   const read = name => readFileSync(resolve(state, market ?? '', name), 'utf8').replace(/^\uFEFF/, '');
   const denied = 'Missing or inconsistent trading authorization, pending intent or limits';
   try {
-    const cfg = JSON.parse(read('auto.json'));
+    const { cfg, symbols } = authorizedMarket(auth, market, read);
     const book = JSON.parse(read('auto-' + network + '.json'));
     const today = new Date().toISOString().slice(0, 10);
     check(readFileSync(resolve(state, 'running.lock'), 'utf8').trim() === String(process.ppid), denied);
-    check(cfg.enabled === true && cfg.network === network
-      && authorizedSymbols(cfg.symbols, market, read).includes(symbol), denied);
+    check(cfg.enabled === true && cfg.network === network && symbols.includes(symbol), denied);
     check(book.version === 1 && book.keyId === keyId && book.network === network
       && book.last_cycle === today && Array.isArray(book.orders), denied);
     const row = book.orders.at(-1);
@@ -300,8 +321,8 @@ function preflight(input) {
   const auth = credentials(input.network);
   check(input.op === 'identity' || auth.keyId === input.keyId, 'Trading key changed or missing');
   check(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0', 'TLS verification is required');
-  if (input.op === 'create') authorizeCreate(input);
-  if (input.op === 'setLeverage') authorizeLeverage(input);
+  if (input.op === 'create') authorizeCreate(input, auth);
+  if (input.op === 'setLeverage') authorizeLeverage(input, auth);
   return auth;
 }
 
@@ -557,7 +578,7 @@ function confirmedSize(book, symbol, pending = null) {
 }
 
 // A separate, explicit Demo operation. No Pending order or trading cycle is created.
-function authorizeLeverage({ network, symbol, keyId, leverage, market, confirm }) {
+function authorizeLeverage({ network, symbol, keyId, leverage, market, confirm }, auth) {
   const state = resolve(root, '.friestrader');
   const folder = resolve(state, 'linear');
   const read = name => readFileSync(resolve(folder, name), 'utf8').replace(/^\uFEFF/, '');
@@ -565,13 +586,10 @@ function authorizeLeverage({ network, symbol, keyId, leverage, market, confirm }
   try {
     check(network === 'demo' && market === 'linear' && confirm === 'SYNC_DEMO_LEVERAGE');
     check(readFileSync(resolve(state, 'running.lock'), 'utf8').trim() === String(process.ppid));
-    const cfg = JSON.parse(read('auto.json'));
+    const { cfg, symbols } = authorizedMarket(auth, market, read, true);
     check(cfg.enabled === true && cfg.market === market && cfg.network === network
       && validLeverage(leverage) && cfg.leverage === leverage);
-    const universe = authorizedSymbols([], market, read);
-    const symbols = Array.isArray(cfg.symbols) && cfg.symbols.length === 0
-      ? universe : authorizedSymbols(cfg.symbols, market, read);
-    check(symbols.includes(symbol) && symbols.every(s => universe.includes(s)));
+    check(symbols.includes(symbol));
     for (const old of legacyPerps) check(!exists(resolve(state, old, 'auto-demo.json')));
     if (exists(resolve(folder, 'auto-demo.json'))) {
       const book = JSON.parse(read('auto-demo.json'));
@@ -586,13 +604,13 @@ function authorizeLeverage({ network, symbol, keyId, leverage, market, confirm }
   }
 }
 
-async function setDemoLeverage(input, send) {
+async function setDemoLeverage(input, send, auth) {
   const { symbol, leverage } = input;
   const target = String(leverage);
   checkLeverage(await send('/v5/market/instruments-info'), symbol, leverage);
   const current = await position(send, symbol, 'demo', true);
   if (units(current.leverage) === units(target)) return { symbol, leverage: target, changed: false };
-  authorizeLeverage(input);
+  authorizeLeverage(input, auth);
   // A timed-out write is ambiguous. Only read back the setting, never replay the write.
   let failure;
   try {
@@ -617,7 +635,7 @@ async function checkPerpetual(input, auth, send) {
     position(send, symbol, network), reduceOnly ? null : margin(network, auth), send('/v5/market/instruments-info'),
   ]);
   // Re-read the shared stop, lock and pending intent after the last network check.
-  const { leverage, expected } = authorizeCreate(input);
+  const { leverage, expected } = authorizeCreate(input, auth);
   checkContract(contract, input, leverage);
   check(!pos.openOrders && units(pos.leverage) === units(String(leverage)),
     'Existing open orders or unexpected account leverage');
@@ -638,7 +656,7 @@ async function execute(input, auth) {
   if (op === 'identity') return { keyId: auth.keyId };
   const category = market ? 'linear' : 'spot';
   const send = (path, params) => request(network, auth, path, { category, symbol, ...params });
-  if (op === 'setLeverage') return setDemoLeverage(input, send);
+  if (op === 'setLeverage') return setDemoLeverage(input, send, auth);
   if (op === 'position') return position(send, symbol, network);
   if (op === 'executions') return executions(input, send);
   if (op === 'margin') return margin(network, auth);
@@ -673,7 +691,7 @@ async function execute(input, auth) {
       // Refresh the wallet and local trading authorization just before POST.
       const cap = await demoSpotBudget(auth);
       check(cap * scale >= units(price) * units(qty), 'Insufficient available demo USDT');
-      authorizeCreate(input);
+      authorizeCreate(input, auth);
     }
     const mode = market ? { positionIdx: 0, reduceOnly } : { isLeverage: 0 };
     const ack = await send('/v5/order/create', {

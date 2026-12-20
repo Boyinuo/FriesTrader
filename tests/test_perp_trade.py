@@ -27,7 +27,7 @@ class PerpetualTest(unittest.TestCase):
         stack.enter_context(patch("scripts.market_data.urlopen", side_effect=AssertionError("Unexpected HTTP")))
         stack.enter_context(patch("subprocess.run", side_effect=AssertionError("Unexpected process")))
         self.output = stack.enter_context(redirect_stdout(StringIO()))
-        app.init()
+        app.init_legacy()
         self.market_name = "linear"
         self.state = self.root / self.market_name
         # These original regression fixtures intentionally provide just 20 closes.
@@ -264,7 +264,7 @@ class PerpetualTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.load_rules(self.state / "risk_rules.json", "spot")
         self.configure(max_order_usdt=55)
-        app.init()
+        app.init_legacy()
         self.assertEqual(self.read("auto.json")["max_order_usdt"], 55)
         self.assertNotEqual(ledger.link_id("x", "2026-12-01", "ETHUSDT", "spot"),
                             ledger.link_id("x", "2026-12-01", "ETHUSDT", "linear"))

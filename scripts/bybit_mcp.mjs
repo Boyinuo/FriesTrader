@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ConfigError, credentialGroup, readConfig } from './bybit_config.mjs';
 import { color, errorLabel, networkLabel } from './terminal.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -13,7 +14,7 @@ const files = { demo: '.env.demo', mainnet: '.env' };
 
 class SettingsError extends Error {}
 
-function readSettings(network) {
+function legacySettings(network) {
   const file = files[network];
   let text;
   try {
@@ -32,7 +33,7 @@ function readSettings(network) {
     const [, name, doubleQuoted, singleQuoted, bare] = match;
     if (!name.toUpperCase().startsWith('BYBIT_')) continue;
     if (!allowed.has(name) || Object.hasOwn(settings, name)) {
-      throw new SettingsError(file + ' 中有未知或重复的 Bybit 配置项，请对照 ' + file + '.example 检查。');
+      throw new SettingsError(file + ' 中有未知或重复的 Bybit 配置项，请对照 templates/' + file + '.example 检查。');
     }
     const value = doubleQuoted ?? singleQuoted ?? bare;
     if (value.includes('\0') || (name !== rsaPath && /\s/.test(value))) {
@@ -49,6 +50,13 @@ function readSettings(network) {
              || (settings.BYBIT_TESTNET ?? 'false') !== 'false') {
     throw new SettingsError('.env 仅用于主网，请设置 BYBIT_NETWORK=mainnet 并移除 BYBIT_TESTNET。');
   }
+  return settings;
+}
+
+function readSettings(network) {
+  const config = readConfig();
+  const file = config ? 'config.json credentials.' + network + '.readonly' : files[network];
+  const settings = config ? credentialGroup(config, network, 'readonly') : legacySettings(network);
   if (settings[rsaPath]) {
     if (settings.BYBIT_API_SECRET) {
       throw new SettingsError(file + ' 中的 BYBIT_API_PRIVATE_KEY_PATH 和 BYBIT_API_SECRET 只能填写一项。');
@@ -68,12 +76,12 @@ function readSettings(network) {
   } else if (Boolean(settings.BYBIT_API_KEY) !== Boolean(settings.BYBIT_API_SECRET)) {
     throw new SettingsError('请在 ' + file + ' 中填写 BYBIT_API_KEY 和对应的 BYBIT_API_SECRET 或 BYBIT_API_PRIVATE_KEY_PATH，或将凭据全部留空。');
   }
-  return settings;
+  return { settings, file };
 }
 
 function checkSettings(network) {
-  const settings = readSettings(network);
-  let auth = '未配置只读凭据，请填写 ' + files[network];
+  const { settings, file } = readSettings(network);
+  let auth = '未配置只读凭据，请填写 ' + file;
   if (settings[rsaPath]) {
     auth = settings.BYBIT_API_KEY ? '已配置 RSA（仅检查本地配置）' : 'RSA 私钥已就绪，待填写 BYBIT_API_KEY';
   } else if (settings.BYBIT_API_SECRET) {
@@ -84,9 +92,9 @@ function checkSettings(network) {
 }
 
 function requireCredentials(network) {
-  const settings = readSettings(network);
+  const { settings, file } = readSettings(network);
   if (!settings.BYBIT_API_KEY) {
-    throw new SettingsError('请先在项目 ' + files[network] + ' 中填写 BYBIT_API_KEY，并配置 RSA 私钥路径或 HMAC 密钥。');
+    throw new SettingsError('请先在项目 ' + file + ' 中填写 BYBIT_API_KEY，并配置 RSA 私钥路径或 HMAC 密钥。');
   }
   if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
     throw new SettingsError('请启用 TLS 证书验证后再查询余额。');
@@ -113,7 +121,7 @@ try {
       try {
         checkSettings(name);
       } catch (error) {
-        if (!(error instanceof SettingsError)) throw error;
+        if (!(error instanceof SettingsError || error instanceof ConfigError)) throw error;
         console.error(networkLabel(name, process.stderr), errorLabel(error.message));
         process.exitCode = 1;
       }
@@ -131,7 +139,8 @@ try {
     throw new SettingsError('参数无效。余额查询只接受 --balance demo 或 --balance mainnet。');
   }
 } catch (error) {
-  const message = error instanceof SettingsError ? error.message : '无法启动 Bybit 服务，请检查本地依赖和配置。';
+  const message = error instanceof SettingsError || error instanceof ConfigError
+    ? error.message : '无法启动 Bybit 服务，请检查本地依赖和配置。';
   if (mode === '--balance' && Object.hasOwn(files, network ?? 'demo')) {
     console.error(networkLabel(network ?? 'demo', process.stderr), errorLabel(message));
   } else {

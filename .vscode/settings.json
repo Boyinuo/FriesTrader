@@ -1,3 +1,20 @@
 {
-    "python.terminal.useEnvFile": true
+    "python.terminal.useEnvFile": false,
+    "json.schemas": [
+        {
+            "fileMatch": ["${workspaceFolder}/config.json"],
+            "url": "./templates/config.schema.json"
+        }
+    ],
+    "explorer.fileNesting.enabled": true,
+    "explorer.fileNesting.expand": false,
+    "explorer.fileNesting.patterns": {
+        "package.json": "pnpm-lock.yaml"
+    },
+    "files.exclude": {
+        ".cache": true,
+        ".pnpm-store": true,
+        "node_modules": true,
+        "**/__pycache__": true
+    }
 }

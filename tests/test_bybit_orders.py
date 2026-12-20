@@ -73,6 +73,7 @@ globalThis.fetch = async (url, options) => {
   }) + '\n');
   const next = responses.shift();
   if (next?.stop) writeFileSync('.friestrader/AUTO_STOP', '');
+  if (next?.replaceConfig) writeFileSync('config.json', JSON.stringify(next.replaceConfig));
   if (!next || next.networkError) throw new Error('RAW-PRIVATE-ERROR timeout demo#secret');
   return {ok: !next.httpError, json: async () => next};
 };
@@ -98,12 +99,14 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         (self.root / "scripts").mkdir()
-        shutil.copyfile(GATEWAY, self.root / "scripts" / GATEWAY.name)
+        for name in (GATEWAY.name, "bybit_config.mjs"):
+            shutil.copyfile(GATEWAY.with_name(name), self.root / "scripts" / name)
         (self.root / "mock.mjs").write_text(MOCK, encoding="utf-8")
         self.config = self.root / ".env.trading"
         self.config.write_text(CONFIG, encoding="utf-8-sig")
         self.demo_config = self.root / ".env.trading.demo"
         self.demo_config.write_text(DEMO_CONFIG, encoding="utf-8-sig")
+        self.unified = self.root / "config.json"
         self.env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
         self.env.update(BYBIT_API_KEY="ambient", BYBIT_API_SECRET="ambient", BYBIT_NETWORK="demo")
         self.state = self.root / ".friestrader"
@@ -190,6 +193,69 @@ class GatewayTests(unittest.TestCase):
             self.config.write_text(bad, encoding="utf-8")
             self.assertFalse(self.call(CREATE)["ok"])
             self.assertEqual(self.calls, [])
+
+    def unified_config(self):
+        main = dict(BYBIT_NETWORK="mainnet", BYBIT_API_KEY="demo-key", BYBIT_API_SECRET="demo#secret")
+        demo = dict(BYBIT_NETWORK="demo", BYBIT_API_KEY="sim-key", BYBIT_API_SECRET="sim#secret")
+        credentials = {item["BYBIT_NETWORK"]: dict(trading=item, readonly=dict(item, BYBIT_API_KEY="readonly"))
+                       for item in (main, demo)}
+        rules = dict(execution=dict(mode="dry_run", category="spot", quote_coin="USDT"),
+                     universe=dict(symbols=["BTCUSDT", "ETHUSDT"]))
+        auto = json.loads((self.state / "auto.json").read_bytes())
+        return dict(version=1, credentials=credentials, spot=dict(auto=auto, risk_rules=rules))
+
+    def test_unified_authorization_uses_only_spot_and_matching_trading_credentials(self):
+        data = self.unified_config()
+        self.unified.write_text(json.dumps(data), encoding="utf-8-sig")
+        self.config.write_text("bad", encoding="utf-8")
+        self.demo_config.write_text("bad", encoding="utf-8")
+        (self.state / "auto.json").write_text("bad", encoding="utf-8")
+        self.assertEqual(self.call(IDENTITY)["result"]["keyId"], KEY_ID)
+        self.assertEqual(self.call(dict(IDENTITY, network="demo"))["result"]["keyId"], DEMO_ID)
+        self.assertEqual(self.call(CREATE, ok(ACK))["result"], ACK)
+        data["spot"]["auto"]["symbols"] = []
+        self.unified.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.call(CREATE, ok(ACK))["result"], ACK)
+        data["spot"]["risk_rules"]["universe"]["symbols"] = ["ETHUSDT"]
+        self.unified.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(self.call(CREATE, ok(ACK))["notSent"])
+        self.assertEqual(self.calls, [])
+
+    def test_unified_invalid_or_missing_trading_group_never_falls_back(self):
+        data = self.unified_config()
+        main = data["credentials"]["mainnet"]
+        pair = main["trading"]
+        for bad in (None, dict(pair, BYBIT_NETWORK="demo"), dict(pair, BYBIT_API_KEY=""),
+                    dict(pair, BYBIT_API_SECRET=42), dict(pair, BYBIT_API_PRIVATE_KEY_PATH="test key.pem"),
+                    dict(pair, BYBIT_API_URL="bad")):
+            main["trading"] = bad
+            self.unified.write_text(json.dumps(data), encoding="utf-8")
+            result = self.call(CREATE, ok(ACK))
+            self.assertTrue(result["notSent"])
+            self.assertIn("config.json", result["error"])
+            self.assertNotIn(".env", result["error"])
+            self.assertEqual(self.calls, [])
+        main["trading"] = pair
+        text = json.dumps(data).replace('"enabled": true', '"enabled": false, "enabled": true')
+        self.unified.write_text(text, encoding="utf-8")
+        self.assertTrue(self.call(CREATE, ok(ACK))["notSent"])
+        self.unified.unlink()
+        (self.state / "config.required").touch()
+        self.assertTrue(self.call(CREATE, ok(ACK))["notSent"])
+        self.assertEqual(self.calls, [])
+
+    def test_demo_rechecks_unified_settings_and_credentials_before_post(self):
+        self.authorize(DEMO_CREATE)
+        for change in ("disable", "rotate"):
+            data = self.unified_config()
+            self.unified.write_text(json.dumps(data), encoding="utf-8")
+            if change == "disable":
+                data["spot"]["auto"]["enabled"] = False
+            else:
+                data["credentials"]["demo"]["trading"]["BYBIT_API_SECRET"] = "rotated"
+            result = self.call(DEMO_CREATE, dict(demo_wallet(), replaceConfig=data), ok(DEMO_ACK))
+            self.assertTrue(result["notSent"])
+            self.assertEqual([call["method"] for call in self.calls], ["GET"])
 
     def test_network_and_key_must_match_the_selected_file_without_fallback(self):
         identity = dict(IDENTITY, network="demo")
@@ -391,6 +457,12 @@ writeFileSync('public.pem', keys.publicKey.export({format:'pem',type:'spki'}));
         self.assertEqual(self.call(create, ok(ack))["result"], ack)
         self.assertEqual(self.calls[0]["origin"], "https://api.bybit.com")
         self.assertEqual(self.calls[0]["params"]["side"], "Sell")
+        data = self.unified_config()
+        data["credentials"]["mainnet"]["trading"] = dict(
+            BYBIT_NETWORK="mainnet", BYBIT_API_KEY="demo-key", BYBIT_API_PRIVATE_KEY_PATH="test key.pem")
+        self.config.unlink()
+        self.unified.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.call(create, ok(ack))["result"], ack)
 
     def test_status_realtime_history_and_closed_orders(self):
         for index in range(3):

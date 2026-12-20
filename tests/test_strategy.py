@@ -31,7 +31,8 @@ def holding(qty=1, fired=None):
 
 class DailyStrategyTests(unittest.TestCase):
     def setUp(self):
-        self.rules = json.loads((Path(__file__).parents[1] / "risk_rules.json").read_text(encoding="utf-8"))
+        template = Path(__file__).resolve().parents[1] / "templates" / "risk_rules.json"
+        self.rules = json.loads(template.read_bytes())
         self.rules["universe"]["symbols"] = [BTC]
         self.bars = {BTC: signal()}
 
@@ -98,6 +99,16 @@ class DailyStrategyTests(unittest.TestCase):
         self.assertFalse(self.orders({BTC: holding()}, price=95))
         self.assertEqual(self.orders({BTC: holding()}, price=93)[0]["reason"], "stop_loss")
 
+    def test_technical_allocation_applies_to_both_preview_and_replay_with_position_cap(self):
+        sizing = self.rules["position_sizing"]
+        sizing["technical_position_pct"] = .04
+        self.assertEqual(self.orders()[0]["amount"], 40)
+        self.assertAlmostEqual(self.replay((100,))["trades"][0]["quantity"], .4)
+        sizing["max_position_pct_of_account"] = .02
+        self.assertEqual(self.orders()[0]["amount"], 20)
+        sizing["technical_position_pct"] = 0
+        self.assertFalse(self.orders())
+
     def test_profit_tiers_cascade_once_and_trailing_stop_starts_at_entry(self):
         held = {BTC: holding(100)}
         snapshot = deepcopy(held)
@@ -113,6 +124,9 @@ class DailyStrategyTests(unittest.TestCase):
 
     def test_bad_controls_and_prices_fail_closed(self):
         for section, key, value in (("position_sizing", "max_concurrent_positions", True),
+                                    ("position_sizing", "technical_position_pct", True),
+                                    ("position_sizing", "technical_position_pct", -0.1),
+                                    ("position_sizing", "technical_position_pct", 1.1),
                                     ("stop_loss", "mode", "disabled"),
                                     ("entry_extension", "enabled", "false"),
                                     ("loss_limits", "weekly_loss_limit_pct_of_account", float("nan"))):

@@ -1,8 +1,8 @@
 {
-  "_comment": "Codex + Bybit, public market data only. Edit the local .friestrader copy. All quote amounts, including legacy *_usd script arguments, are USDT. A trading day is a UTC calendar day.",
+  "_comment": "Codex + Bybit, public market data only. Edit spot.risk_rules in your local config.json. All quote amounts, including legacy *_usd script arguments, are USDT. A trading day is a UTC calendar day.",
   "execution": {
     "mode": "dry_run",
-    "note": "Keep dry_run for Codex A/B and shared rules. Only the separate auto command with auto.json and .env.trading can submit orders.",
+    "note": "Keep dry_run for Codex A/B and shared rules. Only auto with explicit submission, matching spot.auto settings and trading credentials can submit orders.",
     "category": "spot",
     "quote_coin": "USDT"
   },

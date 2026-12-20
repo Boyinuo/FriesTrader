@@ -11,10 +11,10 @@ import tempfile
 from scripts.backtest_engine import simulate
 from scripts.market_data import load_bars, load_hourly, load_hourly_csv
 from scripts.markets import normalize_market
-from scripts.perp_backtest import (DAY_MS, DEFAULT_RISK, EPOCH, HOUR_MS, MAINTENANCE,
+from scripts.perp_backtest import (DAY_MS, EPOCH, HOUR_MS, MAINTENANCE,
                                    replay_limits, validate_controls)
-from scripts.perp_strategy import (DAILY_HISTORY, FAST, INTRADAY_HISTORY, MARGIN_FRACTION,
-                                   WARMUP, validate_filters)
+from scripts.perp_strategy import (DAILY_HISTORY, DEFAULT_RISK, FAST, INTRADAY_HISTORY, MARGIN_FRACTION,
+                                   WARMUP, validate_factors, validate_filters)
 from scripts.strategy import warmup_days
 from scripts.terminal import highlight, market_label, paint, signed_value
 
@@ -212,8 +212,9 @@ def _report(summary, rows, trades):
             extra_link += '<a href="hourly.csv">小时线</a><a href="signals.csv">技术信号</a>'
             title += " · 增强"
             filters = p["rules"]["strategy"]["filters"]
+            factors = p["rules"]["strategy"]["factors"]
             strategy_note = f"""<p>新仓以已收盘日线判断方向，要求 ADX ≥ {filters['min_adx']:g}、量比 ≥ {filters['min_volume_ratio']:g}、ATR 占比小于 {_pct(filters['max_atr_pct'])}，且 4 小时趋势与 1 小时动量同向。按技术评分绝对值排序，不使用 AI 日报或事后新闻。</p>
-<p>按每日更新的 2 倍 ATR 计算止损距离，受 {_pct(p['rules']['stop_loss']['hard_stop_pct'])} 硬止损约束。单笔价格风险预算为权益的 {_pct(p['rules']['strategy']['risk_fraction'])}，初始保证金上限为权益的 {_pct(p['margin_fraction'])}。跳空、滑点及退出限制可能使实际损失超过预算。日线方向变化时优先退出，本轮不反手。</p>
+<p>按每日更新的 {factors['atr_stop_multiplier']:g} 倍 ATR 计算止损距离，下限为 {_pct(factors['min_stop_pct'])}，最终受 {_pct(p['rules']['stop_loss']['hard_stop_pct'])} 硬止损约束。单笔价格风险预算为权益的 {_pct(p['rules']['strategy']['risk_fraction'])}，初始保证金上限为权益的 {_pct(p['margin_fraction'])}。跳空、滑点及退出限制可能使实际损失超过预算。日线方向变化时优先退出，本轮不反手。</p>
 <p>单笔上限 {cap['max_order_usdt']:g} USDT，每日共 {cap['max_orders_per_day']:g} 笔、{cap['max_daily_usdt']:g} USDT。每笔开仓预留一笔同额减仓，当日同一合约最多尝试减仓一次。限额拦截退出 {s['blocked_exits']} 次，限额导致部分减仓 {s['partial_exits']} 次。</p>"""
         else:
             strategy_note = f"""<p>使用前 {WARMUP} 根已收盘日线。{FAST} 日均价和最新收盘价同在 {WARMUP} 日均价上方做多，同在下方做空，其他情况空仓。
@@ -309,6 +310,7 @@ def run(args, rules, output_root):
                      if getattr(args, key, None) is not None}
         filters = validate_filters(strategy.get("filters"))
         strategy["filters"] = validate_filters({**filters, **overrides})
+        strategy["factors"] = validate_factors(strategy.get("factors"))
         rules["strategy"] = strategy
         limits_cfg = replay_limits(getattr(args, "limits_cfg", None))
     else:

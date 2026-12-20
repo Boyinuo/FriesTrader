@@ -33,7 +33,7 @@ class AutoTests(unittest.TestCase):
         self.bid, self.ask = "99.99", "100.00"
         self.creates = []
         self.statuses = []
-        app.init()
+        app.init_legacy()
         self.path = self.state / "auto-demo.json"
         self.cfg_path = self.state / "auto.json"
         self.cfg = json.loads(self.cfg_path.read_text(encoding="utf-8"))

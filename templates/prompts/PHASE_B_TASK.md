@@ -10,7 +10,7 @@ fields, script arguments ending in `-usd` and `dollar_amount`.
 
 ## Boundaries and inputs
 
-- Read `risk_rules.json` and `paper_account.json` fresh. Stop immediately
+- Use the launcher's supplied `risk_rules` and `paper_account` objects. Stop immediately
   with the error response below if either is invalid or `execution.mode`
   differs from `dry_run`. Never change files, run Git or delegate.
 - The only external tools allowed are the public `bybit` MCP methods

@@ -1,6 +1,6 @@
 # Bybit 永续合约使用指南
 
-在项目根目录用 PowerShell 运行。行情和回测需要 Python 3.10+。模拟或正式交易前会生成或复用[美股收盘日报](README.md#美股收盘日报)，生成时需登录 Codex CLI。**加密货币、美股和商品永续统一使用 `--market linear`**，共用一份自选、模拟账户和交易限额。现货使用 `--market spot`，配置独立。
+在项目根目录用 PowerShell 运行。行情和回测需要 Python 3.10+。模拟或正式交易前会生成或复用[美股收盘日报](../README.md#美股收盘日报)，生成时需登录 Codex CLI。**加密货币、美股和商品永续统一使用 `--market linear`**，共用一份自选、模拟账户和交易限额。现货使用 `--market spot`，配置独立。
 
 **永续合约是衍生品，开多不代表持有股票或实物商品。** 程序通过 Bybit V5 的 `category=linear` 查询[产品规格](https://bybit-exchange.github.io/docs/v5/market/instrument)，逐个核对交易状态、结算币、合约类型和分类。接受 `symbolType=stock` 且 `marketRegion=US` 的美股合约，以及 `symbolType=commodity` 的商品合约。加密永续要求空的 `symbolType` 且无地区或传统金融标记。填写交易所的完整代码，例如 AMD 对应 `AMDSTOCKUSDT`。不接受 ETF、反向或交割合约。
 
@@ -8,13 +8,15 @@
 
 ```powershell
 python friestrader.py init
+python friestrader.py config
 python friestrader.py quote --market spot --symbols BTCUSDT
 python friestrader.py quote --market linear --symbols ETHUSDT BTCUSDT ANTUSDT CLUSDT XAGUSDT XAUUSDT
 python friestrader.py paper --market linear
 ```
 
-- `init` 补齐缺失文件，迁移旧测试网配置并关闭迁移后的下单开关。`quote` 默认查询 Demo，添加 `--network mainnet` 查询主网。永续行情包括买一、卖一、最新价、标记价、指数价、资金费率、数量步长和最低名义金额。资金费率 0.0001 表示本期 0.01%。
-- `paper` 默认使用 `linear`。它并发读取自选和模拟持仓的主网公开行情，按模拟账户计算开平仓数量，不连接私人账户、不写入成交。增强模式读取本地 `auto.json` 的单笔、单日、笔数和价差限制，但仍按模拟账户及研究自选预览。要按实际自动交易白名单检查，使用 `python friestrader.py auto --market linear`。
+- `init` 在根目录创建或导入[本地配置](../README.md#本地配置) `config.json`。`config` 在本机校验并显示脱敏摘要。
+- `quote` 默认查询 Demo，添加 `--network mainnet` 查询主网。永续行情包括买一、卖一、最新价、标记价、指数价、资金费率、数量步长和最低名义金额。资金费率 0.0001 表示本期 0.01%。
+- `paper` 默认使用 `linear`。它并发读取自选和模拟持仓的主网公开行情，按模拟账户计算开平仓数量，不连接私人账户、不写入成交。增强模式读取 `linear.auto` 的单笔、单日、笔数和价差限制，但仍按模拟账户及研究自选预览。要按实际自动交易白名单检查，使用 `python friestrader.py auto --market linear`。
 - `看多`、`看空`、`观望` 表示日线信号。通过风控后，程序另列 `开多`、`开空`、`平多` 或 `平空`，后面依次显示数量、限价和名义金额。平仓方向的订单只减仓，可能仅平掉部分仓位。
 - `quote` 用 `—` 表示缺失报价。`买卖盘不全，跳过` 表示买一或卖一为空，程序不会跨环境补价。
 
@@ -26,6 +28,8 @@ python friestrader.py backtest --market linear --symbols ETHUSDT ANTUSDT XAUUSDT
 ```
 
 日期取 UTC，含起止日，最晚到昨天。原策略预热 20 根日线，增强版最多预热 60 根，至少需要 28 根日线才能计算 ADX。回测区间本身必须有连续行情。报告写入 `.test/backtests/linear/<时间>/report.html`，同目录包含日线、权益、成交、资金费及参数快照。
+
+`config.json` 的 `backtest` 提供初始资金 `cash`、手续费 `fee_bps`、滑点 `slippage_bps` 和永续杠杆 `leverage`。单次回测可用 `--cash`、`--fee-bps`、`--slippage-bps`、`--leverage` 覆盖对应默认值。回测杠杆与 `paper` 的模拟杠杆、自动下单杠杆分别设置。
 
 ### 对照回测
 
@@ -53,20 +57,21 @@ python friestrader.py compare <原版报告目录> <增强版报告目录>
 python friestrader.py watchlist --market linear
 ```
 
-**只编辑 `.friestrader/linear/` 下的永续配置。** 全新安装的示例自选为 ETHUSDT 和 ANTUSDT。已有用户首次运行 `init` 时，程序从 `crypto-perp/` 和 `stock-perp/` 按顺序合并去重，保留旧目录。合并后的配置关闭下单，杠杆和各项上限取较小值，最低现金预留比例取较大值。只有原白名单都为 `[]` 时才继续跟随全部自选，否则使用原有效白名单的并集。再次运行 `init` 不会覆盖已有文件。
+**在根目录 `config.json` 的 `linear` 下编辑永续配置。** 全新安装的示例自选为 ETHUSDT 和 ANTUSDT。首次导入时沿用已有的统一永续设置。若只有旧版 `crypto-perp/` 和 `stock-perp/`，程序按顺序合并去重，保留旧目录。合并后的配置关闭下单，杠杆和各项上限取较小值，最低现金预留比例取较大值。只有原白名单都为 `[]` 时才继续跟随全部自选，否则使用原有效白名单的并集。再次运行 `init` 不会覆盖已有的 `config.json`。
 
 相同的模拟账户只保留一份，资金不会翻倍。若仅一份账户改过，沿用该账户。若两份都改过且内容不同，程序会停止导入，请核对后写入统一的 `.friestrader/linear/paper_account.json` 再运行 `init`。旧研究记录和回测留在原目录。旧 CSV 可导入 `linear` 回测，同一代码的不同旧产品类别不能拼接。旧市场名不再作为命令行参数接受，定时任务也需改用 `--market linear`，只保留一项永续任务。
 
-| 文件 | 用途 |
+| 配置项 | 用途 |
 | --- | --- |
-| `risk_rules.json` | `universe.symbols` 是研究、模拟和默认回测列表。`execution.leverage` 只控制模拟。保留 `mode=dry_run`、`category=linear` 和 `market=linear` |
-| `paper_account.json` | 手动维护的模拟快照。初始钱包 1,000 USDT，`cash_usdt` 含已占用保证金。持仓以交易对为键，每项填写 `side`（long 或 short）、`quantity`、`average_cost` 和 `entry_date`（YYYY-MM-DD） |
-| `auto.json` | 独立的网络、提交开关、交易白名单、限额与杠杆。`"symbols": []` 跟随本市场全部自选。非空数组只允许列出的自选标的 |
-| `auto-demo.json`、`auto-mainnet.json` | 启用后生成的策略账本，绑定环境、市场、密钥指纹、初始分配额及杠杆，不要改写、互换或删除 |
+| `linear.risk_rules` | `universe.symbols` 是研究、模拟和默认回测列表。`execution.leverage` 只控制模拟。保留 `mode=dry_run`、`category=linear` 和 `market=linear` |
+| `linear.paper_account` | 手动维护的模拟快照。初始钱包 1,000 USDT，`cash_usdt` 含已占用保证金。持仓以交易对为键，每项填写 `side`（long 或 short）、`quantity`、`average_cost` 和 `entry_date`（YYYY-MM-DD） |
+| `linear.auto` | 独立的网络、提交开关、交易白名单、限额与杠杆。`"symbols": []` 跟随本市场全部自选。非空数组只允许列出的自选标的 |
 
-**空数组会让后来新增的自选也进入自动交易白名单。** 配置为 `"symbols": []` 时，加密货币、美股和商品自选都会纳入。改为 `"symbols": ["ETHUSDT", "XAUUSDT"]` 可限定为这两个标的。列表仅从同目录的 `risk_rules.json` 读取，缺少字段、`null`、空字符串和空自选均会报错。要停用提交，请设置 `"enabled": false`。运行中的 `--daily` 或 `--continuous` 任务检测到配置变化后会停止，核对后重新启动。
+**空数组会让后来新增的自选也进入自动交易白名单。** `linear.auto.symbols` 为 `[]` 时，加密货币、美股和商品自选都会纳入。改为 `["ETHUSDT", "XAUUSDT"]` 可限定为这两个标的。自选只取自 `linear.risk_rules.universe.symbols`，缺少字段、`null`、空字符串和空自选均会报错。要停用提交，请将 `linear.auto.enabled` 设为 `false`。运行中的 `--daily` 或 `--continuous` 任务检测到配置变化后会停止，核对后重新启动。
 
-可选的 A、B 两阶段需按 [README](README.md) 安装并登录 Codex，运行会消耗模型用量。
+策略账本仍保存在 `.friestrader/linear/` 下。`auto-demo.json`、`auto-mainnet.json` 分别绑定环境、市场、密钥指纹、初始分配额及杠杆，不要改写、互换或删除。
+
+可选的 A、B 两阶段需按 [README](../README.md) 安装并登录 Codex，运行会消耗模型用量。
 
 ```powershell
 python friestrader.py a --market linear
@@ -77,19 +82,38 @@ A 用公开日线生成方向，Codex 补充消息与风险点评，结果保存
 
 ## 4. 自动交易的决策规则
 
-新建的 `.friestrader/linear/risk_rules.json` 使用增强策略。已有配置若缺少 `strategy` 保留原技术策略。以下是可放入顶层的配置片段，切换 `mode` 为 `legacy` 可恢复原技术规则。两种模式均使用美股日报筛选。修改配置后需重新启动运行中的任务。
+全新安装默认使用增强策略。旧配置若缺少 `strategy`，保留原技术策略。下例是 `config.json` 中 `linear.risk_rules.strategy` 的完整取值。切换 `mode` 为 `legacy` 可恢复原技术规则。两种模式均使用美股日报筛选。修改后运行 `python friestrader.py config` 核对并重新启动任务。
 
 ```json
 {
-  "strategy": {
-    "mode": "enhanced",
-    "risk_fraction": 0.003,
-    "filters": { "min_adx": 20, "min_volume_ratio": 0.8, "max_atr_pct": 0.08 }
+  "mode": "enhanced",
+  "risk_fraction": 0.003,
+  "filters": { "min_adx": 20, "min_volume_ratio": 0.8, "max_atr_pct": 0.08 },
+  "factors": {
+    "weights": {
+      "daily": 25, "trend_4h": 20, "momentum_1h": 10,
+      "adx": 15, "volume": 10, "separation": 10
+    },
+    "adx_full_score": 40,
+    "volume_ratio_full_score": 1.5,
+    "separation_atr_full_score": 2,
+    "atr_stop_multiplier": 2,
+    "min_stop_pct": 0.01,
+    "report_weight_pct": 30
   }
 }
 ```
 
-**增强模式**按下列顺序处理。
+| 参数 | 调整作用 |
+| --- | --- |
+| `filters` | `min_adx`、`min_volume_ratio`、`max_atr_pct` 分别设置 ADX 下限、量比下限和 ATR 占收盘价的比例上限 |
+| `factors.weights` | 六项技术因子的相对权重。每项可取 0 至 100，不能全部为 0，合计无需等于 100 |
+| `factors` 中的 `adx_full_score`、`volume_ratio_full_score`、`separation_atr_full_score` | 分别指定 ADX、量比、均线间距（以 ATR 为单位）达到满分的水平 |
+| `factors.atr_stop_multiplier`、`factors.min_stop_pct` | 止损距离的 ATR 倍数和最低比例。`0.01` 代表 1% |
+| `factors.report_weight_pct` | 日报权重，大于等于 0 且小于 100。`30` 代表 30%，设为 0 时美股仍须通过日报风险筛选 |
+| `risk_fraction` | 单笔价格风险预算占权益的比例。`0.003` 代表 0.3% |
+
+**增强模式**按以下默认参数处理。
 
 1. 日线 MA5 与最近收盘价须同时位于 MA20 同一侧。ADX14 至少 20、日成交量至少为此前 20 日均量的 0.8 倍，ATR14 占收盘价低于 8%。横盘、分歧和极端波动时暂停新仓。
 2. 最新已收盘 4 小时 K 线沿用相同的 5/20 趋势规则，最近 3 个完整小时的涨跌方向也须一致。只要缺少确认就不开仓。小时行情异常时仍保留日线退出及已有仓位风险检查。
@@ -101,9 +125,9 @@ A 用公开日线生成方向，Codex 补充消息与风险点评，结果保存
 
 技术分、倾向分和综合分均为 −100 至 +100。Codex 在生成日报时根据可核实的证据直接给出整数倾向分，正分偏多，负分偏空，0 为中性。旧版十分制缓存需要重新评估，程序不会按比例换算旧分。
 
-综合分按 `技术分 × 0.7 + 倾向分 × 0.3` 计算，排序保留一位小数，终端显示时四舍五入到整数。例如技术 +73、倾向 +23，综合分为 +58。看空时负倾向会增强空头信号的排序优势。技术分为 0 或反向倾向完全抵消了技术分时，综合分为 0，日报不能改变方向。分值不代表概率。
+日报权重为 `report_weight_pct / 100`，其余权重分配给技术分。默认按 `技术分 × 0.7 + 倾向分 × 0.3` 计算，按取整前的分数排序，终端显示时四舍五入到整数。例如技术 +73、倾向 +23，综合分为 +58。看空时负倾向会增强空头信号的排序优势。技术分为 0 或反向倾向完全抵消了技术分时，综合分为 0，日报不能改变方向。分值不代表概率。
 
-加密货币、商品以及没有可用个股倾向的合约，日报项均按 0 计算，技术项统一折算至最高 70 分。美股开仓仍须通过日报筛选。历史回测没有当时的日报，只按原始技术分排序。
+加密货币、商品以及没有可用个股倾向的合约，日报项均按 0 计算，默认权重下技术项最高 70 分。美股开仓仍须通过日报筛选。历史回测没有当时的日报，只按原始技术分排序。
 
 终端依据交易所产品类型分组显示信号，先列加密永续，再列美股及商品永续（包括黄金）。组内按取整前的综合分绝对值从高到低排列，同分或没有综合分时按合约代码排列。分组仅用于查看，订单仍按原策略跨组处理，共用资金和限额。
 
@@ -116,7 +140,7 @@ A 用公开日线生成方向，Codex 补充消息与风险点评，结果保存
 **共同限制**
 
 - 日线退出方向使用已收盘 UTC 日线。已有仓位遇到日线转为观望或反向、标记价逆向达到止损距离，或查询到的强平价距离标记价达 10% 以内，触发只减仓检查。原策略使用固定硬止损，默认 7%。存在退出信号时，本轮不新开、不反手。
-- 每仓目标初始保证金为策略权益乘以 [MARGIN_FRACTION](scripts/perp_strategy.py)（当前 5%），还受单仓上限、最多同时持仓数、预留现金、日亏损和周亏损限制。亏损计算包含确认的成交损益、手续费及已同步的资金费。提交前复核交易所单向仓位、实际杠杆、挂单和全仓可用保证金。每笔新仓额外预留名义金额的 0.2%。
+- 每仓目标初始保证金为策略权益乘以 [MARGIN_FRACTION](../scripts/perp_strategy.py)（当前 5%），还受单仓上限、最多同时持仓数、预留现金、日亏损和周亏损限制。亏损计算包含确认的成交损益、手续费及已同步的资金费。提交前复核交易所单向仓位、实际杠杆、挂单和全仓可用保证金。每笔新仓额外预留名义金额的 0.2%。
 - 新开仓要求资金费率绝对值不超过 0.3%，标记价与限价各自偏离指数价不超过 2%。按买一卖一生成[限价 IOC 订单](https://bybit-exchange.github.io/docs/v5/order/create-order)，数量按步长向下取整。订单会立即成交可成交部分并取消剩余部分。程序不会为满足最小订单额放大仓位。
 - 单次提交和 `--daily` 在同一市场、同一网络每个 UTC 日最多执行一轮，每个合约最多尝试一单。Demo 持续运行的例外见下文。初始 `allocation_usdt=1000`，`max_order_usdt=100`，`max_daily_usdt=200`，`max_orders_per_day=4`，`max_spread_bps=25`。限额按**名义金额**统计，减仓同样受限。尝试过的拒单、撤单也占用当日额度。
 - **本程序没有盘中保护单。** 日线检查只在命令运行时发生。价差、限额、空盘口、网络故障或部分成交均可能留下仓位。出现 `警告` 或未确认回执时，请及时核对 Bybit 上的实际持仓与挂单。
@@ -131,13 +155,13 @@ python friestrader.py auto --market linear
 
 只有要提交订单时才执行以下配置。签名接口使用 Node.js 20.6+，直接连接 Bybit V5，不经过模型或研究 MCP。
 
-1. 在 Bybit 主站切换到[模拟交易](https://bybit-exchange.github.io/docs/v5/demo)，使用独立的模拟账户。开仓需普通全仓 `REGULAR_MARGIN`、单向持仓 `positionIdx=0`，合约杠杆须与 `auto.json` 相同，默认 1 倍。程序不会修改账户模式或转入资金。已有手工持仓、其他机器人或未完成的订单可能使提交被拒绝。
-2. 在模拟交易账户内创建专用交易密钥，填写根目录的 `.env.trading.demo`，保留 `BYBIT_NETWORK=demo`。填写 `BYBIT_API_KEY`，再填 HMAC 的 `BYBIT_API_SECRET` 或 RSA 的 `BYBIT_API_PRIVATE_KEY_PATH`。只开放必要的合约交易及账户、持仓、订单、交易日志读取权限。可另配 `.env.demo` 只读密钥，用 `python friestrader.py balance` 查询模拟余额。
-3. 核对 `.friestrader/linear/auto.json` 中的白名单、名义金额上限和杠杆，保持 `network` 为 `demo`。确认后才将 `enabled` 改为 `true`。现货和永续的开关独立，两者在同一环境共用交易凭据和账户资金，额度分别计算。
+1. 在 Bybit 主站切换到[模拟交易](https://bybit-exchange.github.io/docs/v5/demo)，使用独立的模拟账户。开仓需普通全仓 `REGULAR_MARGIN`、单向持仓 `positionIdx=0`，合约杠杆须与 `linear.auto.leverage` 相同，默认 1 倍。程序不会修改账户模式或转入资金。已有手工持仓、其他机器人或未完成的订单可能使提交被拒绝。
+2. 在模拟交易账户内创建专用交易密钥，填入 `config.json` 的 `credentials.demo.trading`，保留 `"BYBIT_NETWORK": "demo"`。填写 `BYBIT_API_KEY`，再填 HMAC 的 `BYBIT_API_SECRET` 或 RSA 的 `BYBIT_API_PRIVATE_KEY_PATH`。只开放必要的合约交易及账户、持仓、订单、交易日志读取权限。可另在 `credentials.demo.readonly` 填入只读密钥，用 `python friestrader.py balance` 查询模拟余额。
+3. 核对 `linear.auto` 中的白名单、名义金额上限和杠杆，保持 `network` 为 `demo`。确认后才将 `enabled` 改为 `true`。现货和永续的开关独立，两者在同一环境共用交易凭据和账户资金，额度分别计算。
 
 ### 检查仓位与同步 Demo 杠杆
 
-先用交易凭据只读核对整个白名单。命令读取[仓位](https://bybit-exchange.github.io/docs/v5/position)及挂单，显示账户杠杆和策略目标。指定的环境须与 `auto.json` 一致。主网可使用 `--check-positions mainnet`。
+先用交易凭据只读核对整个白名单。命令读取[仓位](https://bybit-exchange.github.io/docs/v5/position)及挂单，显示账户杠杆和策略目标。指定的环境须与 `linear.auto.network` 一致。主网可使用 `--check-positions mainnet`。
 
 ```powershell
 python friestrader.py auto --market linear --check-positions demo
@@ -145,7 +169,7 @@ python friestrader.py auto --market linear --check-positions demo
 
 Demo 可能对尚未使用的合约返回空的 `positionStatus`。只有确认单向空仓、方向与价格为空、`isReduceOnly=false` 时才接受该特殊返回。主网、有仓位或风险状态不允许使用这一例外。
 
-确认要修改模拟账户后，单独执行以下命令。它要求 `network=demo`、`enabled=true`，使用 `auto.json` 的 `leverage` 为目标，按白名单批量[设置杠杆](https://bybit-exchange.github.io/docs/v5/position/leverage)。每次写入前重新核对空仓、无挂单和本地授权，写入后回读。已匹配的合约保持原样。
+确认要修改模拟账户后，单独执行以下命令。它要求 `linear.auto` 中的 `network` 为 `"demo"`、`enabled` 为 `true`，使用 `linear.auto.leverage` 为目标，按白名单批量[设置杠杆](https://bybit-exchange.github.io/docs/v5/position/leverage)。每次写入前重新核对空仓、无挂单和本地授权，写入后回读。已匹配的合约保持原样。
 
 ```powershell
 python friestrader.py auto --market linear --sync-leverage demo
@@ -161,7 +185,7 @@ python friestrader.py auto --market linear --sync-leverage demo
 python friestrader.py auto --market linear --submit demo
 ```
 
-**主网会动用真实资金。** 主网只读余额用 `python friestrader.py balance --network mainnet`。实盘下单须单独创建 `.env.trading`，使用主网交易凭据和 `BYBIT_NETWORK=mainnet`，将永续配置设为 `network=mainnet`、`enabled=true`，再显式执行 `python friestrader.py auto --market linear --submit mainnet`。默认未启用。
+**主网会动用真实资金。** 主网只读余额用 `python friestrader.py balance --network mainnet`。实盘下单须在 `credentials.mainnet.trading` 填写主网交易凭据，保留 `"BYBIT_NETWORK": "mainnet"`，将 `linear.auto` 设为 `"network": "mainnet"`、`"enabled": true`，再显式执行 `python friestrader.py auto --market linear --submit mainnet`。默认未启用。
 
 加 `--daily` 会立即运行一次，随后按 UTC 日重复。北京时间每天 08:01 检查现货、08:03 检查全部永续。每个命令只运行指定市场。现货和永续共用运行锁，请错开启动时间。
 

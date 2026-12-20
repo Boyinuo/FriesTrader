@@ -23,7 +23,7 @@ class DailyIntegrationTests(unittest.TestCase):
             stack.enter_context(patch("subprocess.run", side_effect=AssertionError("CLI")))
             stack.enter_context(patch("scripts.market_data.urlopen", side_effect=AssertionError("network")))
             stack.enter_context(patch.object(live_ledger, "gateway", side_effect=AssertionError("gateway")))
-            app.init()
+            app.init_legacy()
 
             class DelayedReport(Future):
                 def result(inner, timeout=None):
@@ -72,7 +72,7 @@ class DailyIntegrationTests(unittest.TestCase):
                                 dict(allocation="1000", market="linear", orders=[], last_cycle=None, keyId=None)))
             stack.enter_context(patch.object(live_ledger, "save"))
             stack.enter_context(patch.object(live_ledger, "sync"))
-            app.init()
+            app.init_legacy()
             state = root / "linear"
             path = state / "risk_rules.json"
             rules = json.loads(path.read_bytes())

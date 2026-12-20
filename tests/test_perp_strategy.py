@@ -2,7 +2,8 @@
 import unittest
 
 from scripts.perp_strategy import (
-    DAILY_HISTORY, INTRADAY_HISTORY, analyze, blended_score, signal, stop_fraction, target_notional, validate_filters,
+    DAILY_HISTORY, INTRADAY_HISTORY, analyze, blended_score, signal, stop_fraction, target_notional,
+    validate_factors, validate_filters,
 )
 
 
@@ -15,6 +16,47 @@ def trend(step=0.5, count=DAILY_HISTORY):
 
 
 class EnhancedStrategyTests(unittest.TestCase):
+    def test_factor_overrides_are_independent_and_never_bypass_filters(self):
+        settings = {"weights": {"volume": 0}}
+        factors = validate_factors(settings)
+        self.assertEqual(factors["weights"]["daily"], 25)
+        factors["weights"]["volume"] = 99
+        self.assertEqual(settings["weights"]["volume"], 0)
+        self.assertEqual(validate_factors()["weights"]["volume"], 10)
+        bars = trend()
+        info = analyze(bars, bars, bars, factors=settings)
+        self.assertEqual(info["score"], 100)
+        self.assertEqual(info["features"]["points"]["volume"], 0)
+        bars[-1]["volume"] = 1
+        self.assertFalse(analyze(bars, bars, bars, factors=settings)["entry"])
+        self.assertEqual(blended_score(60, 100, factors={"report_weight_pct": 25}), 70)
+        self.assertEqual(blended_score(60, -100, factors={"report_weight_pct": 80}), 0)
+        self.assertEqual(blended_score(0, 100, factors={"report_weight_pct": 80}), 0)
+        self.assertEqual(stop_fraction(info, .07, factors={"min_stop_pct": .03}), .03)
+        self.assertEqual(stop_fraction(info, .07, factors={"atr_stop_multiplier": 100}), .07)
+
+    def test_invalid_factors_rejected_even_with_no_bars(self):
+        zero = dict.fromkeys(validate_factors()["weights"], 0)
+        for invalid in ([], {"bad": 1}, {"weights": None}, {"weights": {"extra": 1}}, {"weights": zero},
+                        {"weights": {"adx": -1}}, {"weights": {"adx": 101}}, {"adx_full_score": 101},
+                        {"min_stop_pct": 1.1}, {"report_weight_pct": -1}, {"report_weight_pct": 100}):
+            with self.subTest(factors=invalid), self.assertRaisesRegex(ValueError, "factors"):
+                analyze([], factors=invalid)
+        for key in validate_factors():
+            for value in (None, True, "1", float("nan"), float("inf"), 10**500, 0):
+                if value == 0 and key in ("weights", "report_weight_pct"):
+                    continue
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "factors"):
+                    validate_factors({key: {"adx": value} if key == "weights" else value})
+
+    def test_full_score_scales_are_distinct_from_entry_filters(self):
+        weak = [candle(100 + i % 2) for i in range(60)]
+        settings = dict(adx_full_score=3, volume_ratio_full_score=1, separation_atr_full_score=.09)
+        info = analyze(weak, trend(), trend(), factors=settings)
+        self.assertEqual(info["score"], 100)
+        self.assertFalse(info["entry"])
+        self.assertLess(info["adx"], validate_filters()["min_adx"])
+
     def test_blended_score_uses_native_hundred_point_inputs_without_creating_a_direction(self):
         for sign in (1, -1):
             with self.subTest(sign=sign):

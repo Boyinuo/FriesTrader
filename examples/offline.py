@@ -43,7 +43,7 @@ def run(name, data=None, **options):
     result = subprocess.run(cmd, input=json.dumps(data), capture_output=True, encoding="utf-8")
     if result.returncode:
         raise SystemExit(paint(f"{name}.py 运行失败", "error", file=sys.stderr)
-                         + "，请检查 risk_rules.json 中的风控参数")
+                         + "，请检查 templates/risk_rules.json 中的风控参数")
     return json.loads(result.stdout)
 
 
@@ -79,7 +79,7 @@ def buy_example(cfg, ask, held):
 
 
 def examples():
-    cfg = json.loads((ROOT / "risk_rules.json").read_text(encoding="utf-8-sig"))
+    cfg = json.loads((ROOT / "templates" / "risk_rules.json").read_text(encoding="utf-8-sig"))
     execution = cfg.get("execution", {})
     if (execution.get("mode"), execution.get("category"), execution.get("quote_coin")) != ("dry_run", "spot", "USDT"):
         raise SystemExit(paint("离线演示", "error", file=sys.stderr) + "只接受 dry_run 模式下的 USDT 现货配置。")
@@ -118,7 +118,7 @@ def main():
     try:
         report = examples()
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
-        detail = error_text(exc) if isinstance(exc, (ValueError, OSError)) else "请检查 risk_rules.json 的配置项"
+        detail = error_text(exc) if isinstance(exc, (ValueError, OSError)) else "请检查 templates/risk_rules.json 的配置项"
         raise SystemExit(paint("离线演示失败", "error", file=sys.stderr) + "，" + detail) from None
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))

@@ -1,4 +1,5 @@
 """Offline tests with a temporary project and a stand-in for the Bybit server."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,7 +18,9 @@ class BybitEnvironmentTests(unittest.TestCase):
         self.entry = root / "scripts" / app.MCP_ENTRY.name
         self.entry.parent.mkdir()
         shutil.copyfile(app.MCP_ENTRY, self.entry)
-        shutil.copyfile(app.MCP_ENTRY.with_name("terminal.mjs"), self.entry.with_name("terminal.mjs"))
+        for name in ("terminal.mjs", "bybit_config.mjs"):
+            shutil.copyfile(app.MCP_ENTRY.with_name(name), self.entry.with_name(name))
+        self.unified = root / "config.json"
         self.config = root / ".env"
         self.demo = root / ".env.demo"
         self.private = root / "key fixtures" / "private-sample.pem"
@@ -144,6 +147,62 @@ process.stdout.write(generateKeyPairSync('%s', options).privateKey);
         self.config.write_text("BYBIT_API_KEY=fake-key\nBYBIT_API_SECRET=secret\n", encoding="utf-8")
         self.assertEqual(self.launch("--public").stdout.strip(), "public")
 
+    def test_unified_readonly_settings_are_scoped_and_support_rsa_and_hmac(self):
+        self.config.write_text("BYBIT_TESTNET=bad\n", encoding="utf-8")
+        self.demo.write_text("BYBIT_NETWORK=wrong\n", encoding="utf-8")
+        main = dict(BYBIT_NETWORK="mainnet", BYBIT_API_KEY="fake-key", BYBIT_API_SECRET="fake#secret=")
+        demo = dict(BYBIT_NETWORK="demo", BYBIT_API_KEY="", BYBIT_API_SECRET="")
+        data = dict(version=1, credentials=dict(
+            mainnet=dict(readonly=main, trading=dict(main, BYBIT_API_KEY="trade-only")),
+            demo=dict(readonly=demo)), backtest={"text": 'C:\\local\\test "quoted": example'})
+        self.unified.write_text(json.dumps(data), encoding="utf-8-sig")
+        check = self.launch("--check")
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn("请填写 config.json credentials.demo.readonly", check.stdout)
+        self.assertIn("已配置 HMAC", check.stdout)
+        self.assertEqual(self.launch("--balance-server", "mainnet").stdout.strip(), "configured")
+        self.assertEqual(self.launch("--public").stdout.strip(), "public")
+        self.generate_private_key()
+        main.pop("BYBIT_API_SECRET")
+        main["BYBIT_API_PRIVATE_KEY_PATH"] = str(self.private.relative_to(self.unified.parent))
+        self.unified.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.launch("--balance-server", "mainnet").stdout.strip(), "rsa-configured")
+        main["BYBIT_API_SECRET"] = "fake#secret="
+        self.unified.write_text(json.dumps(data), encoding="utf-8")
+        self.assert_rsa_rejected()
+
+    def test_bad_or_missing_required_config_blocks_legacy_but_public_still_works(self):
+        self.config.write_text('BYBIT_API_KEY=fake-key\nBYBIT_API_SECRET="fake#secret="\n', encoding="utf-8")
+        self.assertEqual(self.launch("--balance-server", "mainnet").stdout.strip(), "configured")
+        main = dict(BYBIT_NETWORK="mainnet", BYBIT_API_KEY="fake-key", BYBIT_API_SECRET="fake#secret=")
+
+        def document(group):
+            return json.dumps(dict(version=1, credentials=dict(mainnet=dict(readonly=group))))
+
+        def blocked():
+            result = self.launch("--balance-server", "mainnet")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("config.json", result.stderr)
+            self.assertNotIn(".env", result.stderr)
+
+        for raw in ('{"fake-key":', document(main).replace('"version": 1', '"version": true'),
+                    document(main).replace('"BYBIT_API_KEY"', r'"BYBIT_API_\u004bEY":"", "BYBIT_API_KEY"'),
+                    document(None), document({}), document(dict(main, BYBIT_API_KEY=["fake-key"])),
+                    document(dict(main, BYBIT_API_PRIVATE_KEY_PATH="\t", BYBIT_API_SECRET="")),
+                    document(dict(main, BYBIT_NETWORK="demo")), document(dict(main, BYBIT_TESTNET=False))):
+            self.unified.write_text(raw, encoding="utf-8")
+            blocked()
+        self.unified.write_bytes(b'{"fake-key": "\xff"}')
+        blocked()
+        self.assertEqual(self.launch("--public").stdout.strip(), "public")
+        self.unified.unlink()
+        self.unified.mkdir()
+        blocked()
+        self.unified.rmdir()
+        (self.cwd / "config.required").touch()
+        blocked()
+        self.assertEqual(self.launch("--public").stdout.strip(), "public")
+
     def test_rsa_key_and_resolved_private_path(self):
         self.generate_private_key()
         for absolute in (False, True):
@@ -180,7 +239,7 @@ process.stdout.write(generateKeyPairSync('%s', options).privateKey);
 
     def test_missing_or_empty_credentials_ignore_inherited_values(self):
         self.assertEqual(self.launch().stdout.strip(), "public")
-        shutil.copyfile(app.ROOT / ".env.example", self.config)
+        shutil.copyfile(app.TEMPLATES / ".env.example", self.config)
         self.assertEqual(self.launch().stdout.strip(), "public")
         self.assertIn("未配置只读凭据", self.launch("--check").stdout)
 

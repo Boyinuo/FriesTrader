@@ -95,6 +95,18 @@ class DemoLeverageTests(gw.GatewayFixture):
         self.assertCountEqual(self.paths, READS)
         self.assertEqual(self.ledger.read_bytes(), before)
 
+    def test_unified_leverage_uses_current_authorization_before_write(self):
+        data = self.unified_config()
+        (self.folder / "auto.json").unlink()
+        (self.folder / "risk_rules.json").unlink()
+        self.assertTrue(self.invoke()["ok"])
+        self.assertIn(SET, self.paths)
+        data["linear"]["auto"]["enabled"] = False
+        self.blocked({gw.OPEN: dict(gw.linear(), replaceConfig=data)})
+        self.assertIn(gw.OPEN, self.paths)
+        self.blocked()
+        self.assertEqual(self.paths, [])
+
     def test_unused_demo_contract_can_be_confirmed_after_a_timeout_without_reposting(self):
         blank = dict(self.flat, positionStatus="", leverage="10")
         data = self.invoke({SET: dict(timeout=True), gw.POSITION: [gw.linear(blank), gw.linear(self.after)]})

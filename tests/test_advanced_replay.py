@@ -55,6 +55,15 @@ class EnhancedReplayTest(unittest.TestCase):
         self.assertAlmostEqual(stable["trades"][0]["notional"], 10)
         self.assertTrue(stable["signals"][0]["entry"])
 
+    def test_custom_technical_score_and_atr_stop_drive_replay_without_report_bias(self):
+        self.rules["strategy"].update(risk_fraction=.0004,
+                                      factors=dict(atr_stop_multiplier=4, volume_ratio_full_score=2,
+                                                   report_weight_pct=80))
+        result = self.replay({SYMBOL: series(bar(0, 100, 101))})
+        self.assertEqual(result["signals"][0]["score"], 94)
+        self.assertEqual(result["signals"][0]["stop_fraction"], .04)
+        self.assertAlmostEqual(result["trades"][0]["notional"], 10)
+
     def test_ranking_reserves_order_count_and_notional(self):
         weak = "AAAUSDT"
         bars = {s: series(bar(0, 100, 101)) for s in (weak, SYMBOL)}
@@ -110,7 +119,8 @@ class EnhancedReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "小时线"):
             self.replay(bars, candles={})
         for cfg in (None, {"mode": "unknown"}, {"risk_fraction": True}, {"risk_fraction": 0},
-                    {"risk_fraction": 2}, {"risk_fraction": float("nan")}):
+                    {"risk_fraction": 2}, {"risk_fraction": float("nan")}, {"factors": None},
+                    {"factors": {"weights": {"daily": -10}}}):
             with self.subTest(cfg=cfg), self.assertRaisesRegex(ValueError, "strategy"):
                 validate_controls({**self.rules, "strategy": cfg}, "linear")
         with self.assertRaisesRegex(ValueError, "上限"):
@@ -139,12 +149,18 @@ class EnhancedReplayTest(unittest.TestCase):
         args = friestrader.command_parser().parse_args([
             "backtest", "--market", "linear", "--demo", "--strategy", "enhanced",
             "--start", "2025-01-01", "--end", "2025-01-08", "--min-volume-ratio", "10"])
+        self.rules["strategy"]["factors"] = {"atr_stop_multiplier": 3}
         with TemporaryDirectory() as folder, redirect_stdout(io.StringIO()):
             path = backtest.run(args, self.rules, Path(folder))
             stats = json.loads((path / "summary.json").read_bytes())
             self.assertEqual(stats["trade_count"], 0)
             self.assertEqual(stats["parameters"]["rules"]["strategy"]["filters"]["min_volume_ratio"], 10)
             self.assertNotIn("filters", self.rules["strategy"])
+            factors = stats["parameters"]["rules"]["strategy"]["factors"]
+            self.assertEqual(factors["atr_stop_multiplier"], 3)
+            self.assertEqual(factors["weights"]["adx"], 15)
+            self.assertEqual(self.rules["strategy"]["factors"], {"atr_stop_multiplier": 3})
+            self.assertIn("3 倍 ATR", (path / "report.html").read_text(encoding="utf-8"))
             args.min_adx = -1
             with self.assertRaisesRegex(ValueError, "min_adx"):
                 backtest.run(args, self.rules, Path(folder))

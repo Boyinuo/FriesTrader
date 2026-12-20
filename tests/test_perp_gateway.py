@@ -51,6 +51,7 @@ globalThis.fetch = async (url, { method, body, headers, redirect, signal }) => {
     valid: valid && redirect === 'error' && signal instanceof AbortSignal }) + '\n');
   const reply = Array.isArray(replies[pathname]) ? replies[pathname].shift() : replies[pathname];
   if (reply?.stop) writeFileSync('.friestrader/AUTO_STOP', '');
+  if (reply?.replaceConfig) writeFileSync('config.json', JSON.stringify(reply.replaceConfig));
   if (reply?.replaceAuto) {
     const file = '.friestrader/' + reply.replaceAuto.market + '/auto.json';
     writeFileSync(file, JSON.stringify(reply.replaceAuto));
@@ -85,7 +86,8 @@ class GatewayFixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         (self.root / "scripts").mkdir()
-        shutil.copyfile(GATEWAY, self.root / "scripts" / GATEWAY.name)
+        for name in (GATEWAY.name, "bybit_config.mjs"):
+            shutil.copyfile(GATEWAY.with_name(name), self.root / "scripts" / name)
         (self.root / "mock.mjs").write_text(MOCK, encoding="utf-8")
         self.state = self.root / ".friestrader"
         self.state.mkdir()
@@ -141,6 +143,16 @@ class GatewayFixture(unittest.TestCase):
         (state / "auto.json").write_text(json.dumps(dict(self.cfg, **(cfg or {}))), encoding="utf-8-sig")
         (state / f"auto-{self.base['network']}.json").write_text(json.dumps(ledger), encoding="utf-8")
 
+    def unified_config(self):
+        network = self.base["network"]
+        trading = dict(BYBIT_NETWORK=network, BYBIT_API_KEY="fake-key", BYBIT_API_SECRET="fake-secret")
+        rules = dict(execution=dict(mode="dry_run", market="linear", category="linear", leverage=1,
+                                    quote_coin="USDT"), universe=dict(symbols=[self.base["symbol"]]))
+        config = dict(version=1, credentials={network: dict(trading=trading)},
+                      linear=dict(auto=self.cfg, risk_rules=rules), spot=dict(auto=dict(enabled=False)))
+        (self.root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        return config
+
     def call(self, req, overrides=None):
         (self.root / "mock.json").write_text(json.dumps({**self.replies, **(overrides or {})}), encoding="utf-8")
         log = self.root / "requests"
@@ -169,6 +181,16 @@ class GatewayFixture(unittest.TestCase):
 
 
 class PerpGatewayTests(GatewayFixture):
+    def test_unified_linear_watchlist_rechecked_before_post(self):
+        data = self.unified_config()
+        (self.state / "linear" / "auto.json").unlink()
+        self.assertEqual(self.call(self.create)["result"], self.ack)
+        data["linear"]["risk_rules"]["universe"]["symbols"] = ["ETHUSDT"]
+        self.assertTrue(self.call(self.create, {OPEN: dict(linear(), replaceConfig=data)})["notSent"])
+        self.assertIn(OPEN, self.calls)
+        self.assertTrue(self.call(self.create)["notSent"])
+        self.assertEqual(self.calls, {})
+
     def test_transient_demo_reads_exclude_order_preflight_post_and_status(self):
         for failed in ({"http": 503}, {"readTimeout": True}):
             error = self.call(dict(self.base, op="position"), {POSITION: failed})
