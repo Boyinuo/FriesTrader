@@ -3,18 +3,33 @@ from datetime import date, timedelta
 import math
 import re
 
+from scripts import market_data
 from scripts.markets import category, normalize_market
-from scripts.perp_strategy import MARGIN_FRACTION, WARMUP, signal
+from scripts.perp_strategy import (DAILY_HISTORY, INTRADAY_HISTORY, MARGIN_FRACTION,
+                                   WARMUP, analyze, signal, stop_fraction, target_notional,
+                                   validate_filters)
 
 
 # A simplified isolated-margin stress test, not an exchange risk-tier lookup.
 MAINTENANCE = 0.005
 DAY_MS = 86_400_000
+HOUR_MS = DAY_MS // 24
 EPOCH = date(1970, 1, 1)
+DEFAULT_RISK = 0.003
+DEFAULT_LIMITS = {"max_order_usdt": 100, "max_daily_usdt": 200, "max_orders_per_day": 4}
 
 
 def validate_controls(rules, market=None):
     try:
+        strategy = rules.get("strategy", {})
+        if not isinstance(strategy, dict) or strategy.get("mode", "legacy") not in ("legacy", "enhanced"):
+            raise ValueError("永续 strategy.mode 须为 legacy 或 enhanced")
+        if set(strategy) - {"mode", "risk_fraction", "filters"}:
+            raise ValueError("永续 strategy 仅支持 mode、risk_fraction 和 filters")
+        validate_filters(strategy.get("filters"))
+        risk = strategy.get("risk_fraction", DEFAULT_RISK)
+        if type(risk) not in (int, float) or not 0 < risk <= 1:
+            raise ValueError("永续 strategy.risk_fraction 须大于 0 且不超过 1")
         execution = rules.get("execution", {})
         configured = normalize_market(execution.get("market", market))
         if (category(configured) != "linear"
@@ -38,7 +53,19 @@ def validate_controls(rules, market=None):
         raise ValueError("缺少永续合约风控参数") from exc
 
 
-def _inputs(symbols, bars, first, last, funding):
+def replay_limits(cfg):
+    """Persist only the three numeric limits used in the simulated account."""
+    if cfg is None:
+        return DEFAULT_LIMITS.copy()
+    if (not isinstance(cfg, dict) or any(type(cfg.get(k)) not in (int, float)
+            or not math.isfinite(cfg[k]) or cfg[k] <= 0 for k in DEFAULT_LIMITS)
+            or cfg["max_order_usdt"] > cfg["max_daily_usdt"]
+            or int(cfg["max_orders_per_day"]) != cfg["max_orders_per_day"]):
+        raise ValueError("回测单笔、每日金额或订单笔数上限无效")
+    return {k: cfg[k] for k in DEFAULT_LIMITS}
+
+
+def _inputs(symbols, bars, first, last, funding, warmup):
     """Require one candle per test day. Pre-listing history can be shorter."""
     offsets = {}
     for symbol in symbols:
@@ -49,7 +76,7 @@ def _inputs(symbols, bars, first, last, funding):
         final = offset + (last - first).days
         if offset < 0 or final >= len(series):
             raise ValueError(f"{symbol} 回测日期内的日线不完整")
-        for i in range(max(0, offset - WARMUP), final + 1):
+        for i in range(max(0, offset - warmup), final + 1):
             bar = series[i]
             if (bar["date"] != (first + timedelta(days=i-offset)).isoformat()
                     or any(not math.isfinite(bar[k]) or bar[k] <= 0 for k in ("open", "close", "low", "high"))
@@ -85,6 +112,7 @@ class _Book:
         self.wallet = initial
         self.fee, self.slip, self.leverage = fee, slip, leverage
         self.positions, self.trades, self.funding = {}, [], []
+        self.hour = None
 
     def mark(self, prices):
         unrealized = math.fsum(_pnl(p, prices[s]) for s, p in self.positions.items())
@@ -105,7 +133,7 @@ class _Book:
                              "rate": rate, "price_proxy": prices[symbol],
                              "signed_quantity": signed_qty, "funding_pnl": payment})
 
-    def fill(self, day, symbol, reference, reason, *, direction=None, margin=None):
+    def fill(self, day, symbol, reference, reason, *, direction=None, margin=None, close_cap=None):
         opening = direction is not None
         sign = (1 if direction == "long" else -1) if opening else -self.positions[symbol]["sign"]
         price = reference * (1 + sign * self.slip)
@@ -117,6 +145,16 @@ class _Book:
         else:
             pos = self.positions.pop(symbol)
             qty = pos["quantity"]
+            # A bounded reduce-only order can leave a remainder. Allocate
+            # collateral, entry fees and accrued funding to the closed slice.
+            if close_cap is not None and qty * price > close_cap * (1 + 1e-12):
+                share = close_cap / (qty * price)
+                remainder = pos.copy()
+                for key in ("quantity", "margin", "entry_fee", "funding_pnl"):
+                    pos[key] *= share
+                    remainder[key] -= pos[key]
+                qty = pos["quantity"]
+                self.positions[symbol] = remainder
         value = qty * price
         fee = value * self.fee
         pnl = realized = credit = 0.0
@@ -136,6 +174,8 @@ class _Book:
             "price_pnl": pnl, "funding_pnl": pos["funding_pnl"], "loss_cap_credit": credit,
             "realized_pnl": realized,
         })
+        if self.hour is not None:
+            self.trades[-1]["hour_utc"] = self.hour
 
     def liquidate(self, day, today, at_open):
         for symbol, pos in list(self.positions.items()):
@@ -147,18 +187,125 @@ class _Book:
                 self.fill(day, symbol, observed if at_open else threshold, "liquidation")
 
 
-def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *, market=None):
+class _DayBudget:
+    """Entry and exit orders share UTC day limits. Forced liquidation is external."""
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.count = self.used = 0
+        self.attempted_exits = set()
+        self.partial = self.blocked = 0
+
+    def entry_cap(self):
+        # No entries on an exit cycle. Reserve one order of equal value per entry.
+        if (self.count + 1) * 2 > self.cfg["max_orders_per_day"]:
+            return 0
+        available = self.cfg["max_daily_usdt"] / 2 - self.used
+        return min(self.cfg["max_order_usdt"], max(0.0, available))
+
+    def record(self, trade):
+        self.used += trade["notional"]
+        self.count += 1
+
+    def exit(self, book, day, symbol, price, reason):
+        if symbol in self.attempted_exits:
+            return
+        self.attempted_exits.add(symbol)
+        remaining = self.cfg["max_daily_usdt"] - self.used
+        cap = min(self.cfg["max_order_usdt"], remaining)
+        if self.count >= self.cfg["max_orders_per_day"] or cap <= 1e-12:
+            self.blocked += 1
+            return
+        book.fill(day, symbol, price, reason, close_cap=cap)
+        self.record(book.trades[-1])
+        if symbol in book.positions:
+            self.partial += 1
+
+
+def _enhanced_entries(book, day, opening, analyses, stops, budget, sizing, risk):
+    marked = book.mark(opening)
+    equity = marked["equity"]
+    free = min(book.wallet, equity) - marked["margin"] - equity * sizing["min_cash_buffer_pct"]
+    cost_per_unit = 1 / book.leverage + max(book.fee, 0.002)
+    for symbol in sorted(analyses, key=lambda s: (-abs(analyses[s]["score"]), s)):
+        info = analyses[symbol]
+        if symbol in book.positions or not info["entry"]:
+            continue
+        if len(book.positions) >= sizing["max_concurrent_positions"]:
+            break
+        target = target_notional(equity, book.leverage, sizing["max_position_pct_of_account"],
+                                 stops[symbol], risk)
+        notional = min(target, budget.entry_cap(), free / cost_per_unit)
+        if notional <= 1e-12:
+            break
+        book.fill(day, symbol, opening[symbol], "trend", direction=info["direction"],
+                  margin=notional / book.leverage)
+        budget.record(book.trades[-1])
+        free -= notional * cost_per_unit
+
+
+def _day_hours(symbol, series, current, bar):
+    start_ms = (current - EPOCH).days * DAY_MS
+    offset = (start_ms - series[0]["time_ms"]) // HOUR_MS
+    rows = series[offset:offset+24]
+    if (offset < 0 or len(rows) != 24
+            or any(r["time_ms"] != start_ms + i * HOUR_MS for i, r in enumerate(rows))):
+        raise ValueError(f"{symbol} {current} 小时线缺失或不连续")
+    # Don't combine daily signals and stress tests from different price series.
+    values = (rows[0]["open"], max(r["high"] for r in rows), min(r["low"] for r in rows), rows[-1]["close"])
+    if not all(math.isclose(bar[k], value, rel_tol=1e-8)
+               for k, value in zip(("open", "high", "low", "close"), values)):
+        raise ValueError(f"{symbol} {current} 小时线与日线价格不一致")
+    return rows
+
+
+def _hourly_exits(book, current, today, hourly, budget, stops, events):
+    """Sample stops at hourly opens, allowing gaps and same-day reduces only."""
+    day = current.isoformat()
+    candles = {s: _day_hours(s, hourly[s], current, bar) for s, bar in today.items()}
+    for hour in range(24):
+        book.hour = hour
+        rows = {s: series[hour] for s, series in candles.items()}
+        prices = {s: row["open"] for s, row in rows.items()}
+        # Midnight settlements and opening orders have already run.
+        if hour:
+            for event in events:
+                if event[0] == hour * HOUR_MS:
+                    book.settle(day, event, prices)
+            book.liquidate(day, rows, at_open=True)
+            for symbol, pos in sorted(book.positions.items()):
+                move = pos["sign"] * (prices[symbol] - pos["entry"]) / pos["entry"]
+                if move <= -stops[symbol]:
+                    budget.exit(book, day, symbol, prices[symbol], "stop_loss")
+        book.liquidate(day, rows, at_open=False)
+        for event in events:
+            if hour * HOUR_MS < event[0] < (hour + 1) * HOUR_MS:
+                book.settle(day, event, prices)
+
+
+def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *,
+           market=None, hourly=None, limits_cfg=None, intraday_stops=False):
     validate_controls(rules, market)
     symbols = sorted(rules["universe"]["symbols"])
-    offsets = _inputs(symbols, bars, first, last, funding)
+    strategy = rules.get("strategy", {})
+    enhanced = strategy.get("mode") == "enhanced"
+    if intraday_stops and not enhanced:
+        raise ValueError("小时止损检查仅支持增强永续策略")
+    if enhanced and (not isinstance(hourly, dict) or any(not hourly.get(s) for s in symbols)):
+        raise ValueError("增强回测需要每个合约的 UTC 小时线")
+    caps = replay_limits(limits_cfg) if enhanced else None
+    warmup = DAILY_HISTORY if enhanced else WARMUP
+    offsets = _inputs(symbols, bars, first, last, funding, warmup)
     sizing, limits = rules["position_sizing"], rules["loss_limits"]
     fraction = min(MARGIN_FRACTION, sizing["max_position_pct_of_account"])
     book = _Book(initial, fee, slip, leverage)
     weekly_start = peak = initial
-    rows = []
+    rows, diagnostics = [], []
+    blocked = partial = 0
     for i in range((last - first).days + 1):
         current = first + timedelta(days=i)
         day = current.isoformat()
+        if intraday_stops:
+            book.hour = 0
         daily_start = book.wallet
         if current.weekday() == 0:
             weekly_start = daily_start
@@ -167,24 +314,53 @@ def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *, m
         opening = {s: row["open"] for s, row in today.items()}
         if not i:
             baseline = {s: initial / len(symbols) / opening[s] for s in symbols}
-        # At 00:00 UTC only carried positions participate. The day's opening
-        # price is also the settlement proxy for subsequent intraday events.
+        # At 00:00 UTC only carried positions participate.
         events = _events(symbols, funding or {}, current)
         for event in events:
             if event[0] == 0:
                 book.settle(day, event, opening)
         prior_count = len(book.trades)
         book.liquidate(day, today, at_open=True)
-        signals = {s: signal(bars[s][max(0, j-WARMUP):j]) for s, j in indices.items()}
-        for symbol, pos in list(book.positions.items()):
+        history = {s: bars[s][max(0, j-warmup):j] for s, j in indices.items()}
+        hard_stop = rules["stop_loss"]["hard_stop_pct"]
+        if enhanced:
+            budget = _DayBudget(caps)
+            analyses = {s: analyze(history[s], *market_data.intraday_windows(hourly[s], day, INTRADAY_HISTORY),
+                                   filters=strategy.get("filters"))
+                        for s in symbols}
+            signals = {s: a["direction"] for s, a in analyses.items()}
+            stops = {s: stop_fraction(a, hard_stop) for s, a in analyses.items()}
+            for s, info in analyses.items():
+                diagnostics.append({"date": day, "symbol": s, "stop_fraction": stops[s],
+                                    **{k: info["features"].get(k) for k in
+                                       ("rsi14", "macd", "macd_signal", "macd_histogram", "bb_upper",
+                                        "bb_middle", "bb_lower", "volume_ratio", "trend_4h", "momentum_1h")},
+                                    **{k: info[k] for k in ("direction", "score", "entry", "regime",
+                                                            "atr", "adx", "reason")}})
+        else:
+            signals = {s: signal(history[s]) for s in symbols}
+            stops = dict.fromkeys(symbols, hard_stop)
+        exiting = False
+        for symbol, pos in sorted(book.positions.items()):
             move = pos["sign"] * (opening[symbol] - pos["entry"]) / pos["entry"]
-            if move <= -rules["stop_loss"]["hard_stop_pct"]:
-                book.fill(day, symbol, opening[symbol], "stop_loss")
+            if move <= -stops[symbol]:
+                reason = "stop_loss"
             elif signals[symbol] != pos["direction"]:
-                book.fill(day, symbol, opening[symbol], "trend_exit")
+                reason = "trend_exit"
+            else:
+                continue
+            exiting = True
+            if enhanced:
+                budget.exit(book, day, symbol, opening[symbol], reason)
+            else:
+                book.fill(day, symbol, opening[symbol], reason)
         halted = (daily_start - book.wallet >= initial * limits["daily_loss_limit_pct_of_account"]
                   or weekly_start - book.wallet >= initial * limits["weekly_loss_limit_pct_of_account"])
-        if not halted and len(book.trades) == prior_count:
+        can_enter = not (halted or exiting) and len(book.trades) == prior_count
+        if can_enter and enhanced:
+            _enhanced_entries(book, day, opening, analyses, stops, budget, sizing,
+                              strategy.get("risk_fraction", DEFAULT_RISK))
+        elif can_enter:
             marked = book.mark(opening)
             margin = marked["equity"] * fraction
             available = marked["cash"] - marked["equity"] * sizing["min_cash_buffer_pct"]
@@ -198,12 +374,17 @@ def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *, m
                 book.fill(day, symbol, opening[symbol], "trend", direction=signals[symbol], margin=margin)
                 available -= required
 
-        # Daily OHLC does not reveal the order of intraday extrema. Assume
-        # maintenance breaches occur before all non-midnight settlements.
-        book.liquidate(day, today, at_open=False)
-        for event in events:
-            if event[0] > 0:
-                book.settle(day, event, opening)
+        if intraday_stops:
+            _hourly_exits(book, current, today, hourly, budget, stops, events)
+        else:
+            # Daily OHLC does not reveal the order of intraday extrema.
+            book.liquidate(day, today, at_open=False)
+            for event in events:
+                if event[0] > 0:
+                    book.settle(day, event, opening)
+        if enhanced:
+            blocked += budget.blocked
+            partial += budget.partial
         closing = {s: row["close"] for s, row in today.items()}
         mark = book.mark(closing)
         if not math.isfinite(mark["equity"]) or mark["equity"] <= 0:
@@ -225,5 +406,9 @@ def replay(rules, bars, first, last, initial, fee, slip, leverage, funding, *, m
         "peak_margin": max(r["margin"] for r in rows),
         "final_margin": rows[-1]["margin"], "final_wallet": book.wallet,
     }
-    return {"metrics": metrics, "trades": book.trades, "equity": rows,
-            "positions": book.positions, "funding": book.funding}
+    result = {"metrics": metrics, "trades": book.trades, "equity": rows,
+              "positions": book.positions, "funding": book.funding}
+    if enhanced:
+        result["signals"] = diagnostics
+        metrics.update(blocked_exits=blocked, partial_exits=partial)
+    return result

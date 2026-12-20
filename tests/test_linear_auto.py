@@ -20,6 +20,9 @@ class LinearAutoTest(unittest.TestCase):
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.object(app, "STATE", self.root))
+        stack.enter_context(patch.object(app.us_close, "for_trading", return_value=dict(
+            day="2026-11-26", session="2026-11-25", market_risk="低", bias_scale=100,
+            stocks=[dict(ticker="ANT", risk="低", bias=0)])))
         self.out = stack.enter_context(redirect_stdout(StringIO()))
         self.now = datetime(2026, 11, 26, 0, 3, tzinfo=timezone.utc)
         stack.enter_context(patch.object(auto_trade, "utcnow", side_effect=lambda: self.now))
@@ -71,12 +74,17 @@ class LinearAutoTest(unittest.TestCase):
         symbol = fields["symbol"]
         self.assertIn(symbol, self.symbols)
         if op == "position":
+            if self.path.is_file():
+                for order in self.read()["orders"]:
+                    if order["symbol"] == symbol and order["status"] == "Filled":
+                        return dict(symbol=symbol, positionIdx=0, positionStatus="Normal", side=order["side"],
+                                    size=order["filled"], avgPrice=order["price"], openOrders=False, leverage="1")
             return dict(symbol=symbol, positionIdx=0, positionStatus="Normal", side="", size="0",
                         openOrders=False, leverage="1")
         if op == "margin":
             return {"availableUsd": "1000"}
         if op == "funding":
-            return {"events": [dict(id=symbol, transactionTime=str(fields["endTime"]), funding="-0.1")]}
+            return {"events": [dict(id=symbol, transactionTime=str(fields["startTime"]), funding="-0.1")]}
         row = self.read()["orders"][-1]
         self.assertEqual((row["symbol"], row["status"]), (symbol, "Pending"))
         self.assertEqual(row["orderLinkId"], ledger.link_id("a" * 64, row["date"], symbol, "linear"))
@@ -94,6 +102,8 @@ class LinearAutoTest(unittest.TestCase):
 
     def test_single_mixed_book_funding_and_daily_guard(self):
         self.invoke()
+        signals = [line.split()[0] for line in self.out.getvalue().splitlines() if "| 信号" in line]
+        self.assertEqual(signals, ["ETHUSDT", "ANTUSDT", "XAUUSDT"])
         self.invoke()
         self.snapshots.assert_called_once()
         self.assertEqual([c.kwargs["network"] for c in self.ticker.call_args_list], ["demo"] * len(self.symbols))

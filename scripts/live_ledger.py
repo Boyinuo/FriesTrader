@@ -65,7 +65,7 @@ def gateway(network, op, **fields):
         raise ValueError("交易网关返回的数据格式无效。") from None
     require(isinstance(data, dict), "交易网关响应无效。")
     if response.returncode != 0 or data.get("ok") is not True:
-        if network == "demo" and op in ("position", "margin", "quota", "funding") and data.get("readUnavailable") is True:
+        if network == "demo" and op in ("position", "margin", "quota", "funding", "executions") and data.get("readUnavailable") is True:
             raise ReadUnavailable("模拟盘账户暂时无法读取。")
         blocked = data.get("rejected") is True or data.get("notSent") is True
         error = Refused if op == "create" and blocked else ValueError
@@ -159,6 +159,9 @@ def load_book(path, network, allocation=None, *, private=False, market="spot", l
                 validate_fill(row["status"], filled, requested)
             seen.add(row["orderLinkId"])
             previous[key] = row
+        if "manual_closes" in book:
+            from scripts.perp_closes import confirmed_rows
+            confirmed_rows(book)
     else:
         require(allocation is not None, "当前网络没有可同步的交易账本。")
     if private:

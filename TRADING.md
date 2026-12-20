@@ -2,7 +2,7 @@
 
 本页介绍默认的 `spot` 市场。加密货币、美股与商品永续统一使用 `--market linear`，共用一份永续风控、启用开关和订单账本。现货设置与永续设置相互独立。详见[永续合约使用指南](PERPETUALS.md)。
 
-在项目根目录用 PowerShell 执行。回测和公开预览只需 Python 3.10+。签名请求另需 Node.js 20.6+，不依赖 Codex、MCP 或第三方 Python 包。运行一次 `python friestrader.py init` 补齐配置并将旧测试网配置迁移为 Demo，下单开关随迁移关闭。原账户密钥和交易账本不会被复制到新环境。
+在项目根目录用 PowerShell 执行。回测只需 Python 3.10+。现货研究、预览和自动交易会触发共享的[美股收盘日报](README.md#美股收盘日报)，生成日报需要登录 Codex CLI。美股筛选不改变现货订单。签名请求另需 Node.js 20.6+。运行一次 `python friestrader.py init` 补齐配置并将旧测试网配置迁移为 Demo，下单开关随迁移关闭。原账户密钥和交易账本不会被复制到新环境。
 
 **只有显式提交命令会下单。** `auto` 默认仅访问公开行情。`auto --submit demo` 使用虚拟资金，`auto --submit mainnet` 会动用真实资金。`demo` 子命令用于离线示例。请保持 `risk_rules.json` 的 `execution.mode` 为 `dry_run`。
 
@@ -17,12 +17,12 @@ python friestrader.py backtest --start 2025-01-01 --end 2025-12-31 --symbols BTC
 
 - 日期含首尾，使用 UTC，只能到昨天。默认资金 10,000 USDT，单边手续费 10 个基点（0.10%），单边不利滑点 5 个基点（0.05%）。可调整为自己的成本假设。
 - 未传 `--symbols` 时使用 `.friestrader/risk_rules.json` 的自选列表。未初始化时回退到项目根目录模板。回测始终使用主网公开数据、本地 CSV 或指定的虚构数据，不受 `.env` 影响。
-- 结果保存在每次独立的 `.friestrader/backtests/<UTC 时间>/`。在浏览器打开 `report.html` 查看中文指标、资金和回撤曲线、触发原因及成交明细。原始输入见 `candles.csv`，按日权益见 `equity.csv`，模拟成交见 `trades.csv`，指标、参数和规则快照见 `summary.json`。
+- 结果保存在每次独立的 `.test/backtests/spot/<UTC 时间>/`。在浏览器打开 `report.html` 查看中文指标、资金和回撤曲线、触发原因及成交明细。原始输入见 `candles.csv`，按日权益见 `equity.csv`，模拟成交见 `trades.csv`，指标、参数和规则快照见 `summary.json`。
 
 要复现刚才的结果，可以用相同规则、交易对、日期和交易成本，重新读取输出的日线。
 
 ```powershell
-$report = Get-ChildItem .friestrader/backtests -Directory | Sort-Object Name -Descending | Select-Object -First 1
+$report = Get-ChildItem .test/backtests/spot -Directory | Sort-Object Name -Descending | Select-Object -First 1
 python friestrader.py backtest --csv "$($report.FullName)/candles.csv" --start 2025-01-01 --end 2025-12-31 --symbols BTCUSDT ETHUSDT --cash 10000 --fee-bps 10 --slippage-bps 5
 ```
 

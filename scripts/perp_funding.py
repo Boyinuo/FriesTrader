@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 import re
 
 from scripts import live_ledger as ledger
+from scripts.perp_closes import confirmed_rows
 from scripts.live_ledger import require
 from scripts.markets import category, normalize_market
 from scripts.networks import validate_network
@@ -19,7 +20,7 @@ EPOCH = date(1970, 1, 1)
 def _periods(book, until):
     """Return disjoint, inclusive millisecond windows per symbol, excluding the closing fill."""
     periods, held, last = {}, {}, {}
-    for row in book["orders"]:
+    for row in confirmed_rows(book):
         require(isinstance(row, dict) and row.get("status") in ledger.FINAL,
                 "请先核实待确认订单，再核对资金费。")
         quantity = ledger.amount(row.get("filled"), zero=True)

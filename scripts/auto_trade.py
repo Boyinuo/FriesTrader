@@ -1,11 +1,11 @@
-"""Daily orders. Deliberately independent of the AI research and paper files."""
+"""Daily orders. Paper proposals never feed the order gateway."""
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 import json
 import math
 import time
 
-from scripts import live_ledger as ledger
+from scripts import live_ledger as ledger, us_close
 from scripts.live_ledger import amount, require
 from scripts.market_rules import load_rules as load_market_rules, storage_market, valid_symbols
 from scripts.markets import LEGACY_PERPS, MARKETS
@@ -13,7 +13,7 @@ from scripts.market_data import InsufficientHistory, MarketUnavailable, load_bar
 from scripts.networks import validate_network
 from scripts.spot_preview import size_order
 from scripts.strategy import decide, warmup_days
-from scripts.terminal import action_label, error_text, highlight, market_label, network_label, paint
+from scripts.terminal import action_label, error_text, highlight, market_label, network_label, pad_cell, paint
 
 
 def utcnow():
@@ -163,11 +163,13 @@ def show_cycle_header(network, day, private, market, leverage=None):
     print(f"{network_tag} {day} UTC | {mode} | {market_label(market)}{multiplier} 限价 IOC", flush=True)
 
 
-def order_values(row, value):
+def order_values(row, value, *, widths=(0, 0, 0)):
     quantity = highlight(str(row["qty"]), "quantity")
     price = highlight(str(row["price"]), "price")
     notional = highlight(f"{value:f} USDT", "amount")
-    return f"{quantity} @ {price} | {notional}"
+    qty, limit, total = (pad_cell(text, width, right=True)
+                         for text, width in zip((quantity, price, notional), widths))
+    return f"{qty} @ {limit} | {total}"
 
 
 def ready_for_cycle(book, today, *, repeat):
@@ -202,6 +204,8 @@ def cycle(state, cfg, rules, load_rules, network, *, repeat=False):
             return
     cash, holdings, daily, weekly = ledger.portfolio(book, today)
     require(set(holdings) <= set(symbols), "无法从白名单移除仍有持仓的交易对。")
+    # The US equity screen cannot change spot signals. Do not delay existing exits.
+    us_close.start(state, today)
     bars = {}
     for symbol in symbols:
         first = today - timedelta(days=days)
@@ -283,6 +287,7 @@ def run_cycles(args, root, state, market, load_rules, run_lock, execute):
     if repeat:
         print(paint("Demo 持续模拟", "heading"), "| 每 5 分钟检查一次 | 按 Ctrl+C 停止", flush=True)
         anchor = time.monotonic()
+    pending = None
     while True:
         with run_lock():
             if cfg is None:
@@ -291,13 +296,19 @@ def run_cycles(args, root, state, market, load_rules, run_lock, execute):
             elif stopped():
                 return
             try:
-                execute(state, cfg, rules, load_rules, args.submit, repeat=repeat)
+                options = dict(defer=True, pending=pending) if market == "linear" else {}
+                pending = execute(state, cfg, rules, load_rules, args.submit, repeat=repeat, **options)
             except (MarketUnavailable, ledger.ReadUnavailable, ExpiredCycle) as exc:
                 # Never catch uncertain POSTs, failed settlement or account/config errors.
                 if not repeat:
                     raise
+                pending = None
                 print(paint("本轮中止", "warning"), error_text(exc), "下轮重新检查。", flush=True)
 
+        if pending is not None:
+            # Re-enter through every account and settings check after releasing the lock.
+            pending[1].result()
+            continue
         if repeat:
             # Anchor to start times. Slow cycles skip missed slots, never batch old orders.
             now = time.monotonic()
@@ -311,13 +322,19 @@ def run_cycles(args, root, state, market, load_rules, run_lock, execute):
             return
         print(f"{paint('下次运行', 'info')} {wake.isoformat(timespec='seconds')} | "
               "按 Ctrl+C 或创建 .friestrader/AUTO_STOP 即可停止。", flush=True)
+        report_day = utcnow().date()
         while True:
             remaining = due - time.monotonic() if repeat else (wake - utcnow()).total_seconds()
             if remaining <= 0:
                 break
             if stopped():
                 return
-            time.sleep(min(remaining, 30))
+            now = utcnow()
+            if now.date() != report_day:
+                report_day = now.date()
+                us_close.start(root, report_day)
+            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            time.sleep(min(remaining, 30, (midnight - now).total_seconds()))
 
 
 def run(args, state, load_rules, run_lock):
@@ -367,8 +384,10 @@ def run(args, state, load_rules, run_lock):
                     book = ledger.load_book(path, args.sync, private=True, market=identity)
                     ledger.sync(path, book)
                     if market == "linear":
+                        from scripts import perp_closes
                         from scripts.perp_trade import sync_funding
-                        sync_funding(path, book)
+                        if len(existing) != 1 or not perp_closes.reconcile(path, book):
+                            sync_funding(path, book)
                     reconstruct(book, utcnow().date())
                 print(paint("对账完成，", "success") + "未提交新订单。")
             return

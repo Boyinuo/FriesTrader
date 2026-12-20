@@ -11,15 +11,20 @@ import subprocess
 import sys
 import tempfile
 
+ROOT = Path(__file__).resolve().parent
+if __name__ == "__main__" and sys.pycache_prefix is None and not sys.dont_write_bytecode:
+    sys.pycache_prefix = str(ROOT / ".cache" / "python")
+
+from scripts import us_close
 from scripts.markets import MARKETS, category
 from scripts.market_rules import SYMBOL, load_rules, storage_market
 from scripts.networks import NETWORKS
 from scripts.terminal import TerminalParser, action_text, error_text, highlight, market_label, network_label, paint
 
 
-ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 STATE = ROOT / ".friestrader"
+TEST_OUTPUT = ROOT / ".test"
 SERVER = "bybit"
 MCP = ROOT / "node_modules" / "bybit-official-trading-server" / "dist" / "index.js"
 MCP_ENTRY = ROOT / "scripts" / "bybit_mcp.mjs"
@@ -140,6 +145,8 @@ def init_linear(mode):
     (folder / "history").mkdir(mode=mode, exist_ok=True)
     for name, data in initial_files(STATE, perp_defaults("linear"), load_account,
                                     json.loads((ROOT / "paper_account.json").read_bytes())).items():
+        if name == "risk_rules.json":
+            data["strategy"] = {"mode": "enhanced", "risk_fraction": 0.003}
         with (folder / name).open("x", encoding="utf-8") as out:
             out.write(json.dumps(data, indent=2, allow_nan=False) + "\n")
         print(paint("已创建", "success"), f".friestrader/linear/{name}")
@@ -408,8 +415,11 @@ def replace_text(path, content):
 def run_phase(phase):
     rules = STATE / "risk_rules.json"
     cfg, account = load_rules(rules), load_account()
+    batch = datetime.now(timezone.utc).date()
+    us_close.for_trading(STATE, batch)
     with run_lock():
         now = datetime.now(timezone.utc)
+        require(now.date() == batch, "生成日报期间 UTC 日期已变更，请重新运行")
         title = paint('阶段 A 研究' if phase == 'a' else '阶段 B 风控复核', 'heading')
         print(f"{title} | Bybit 现货 | {paint('模拟模式', 'info')} | {now:%Y-%m-%d %H:%M:%S} UTC", flush=True)
         data = ask_codex(phase, now)
@@ -445,9 +455,14 @@ def run_perp_phase(phase, market):
     folder = market_state(market)
     path = folder / "risk_rules.json"
     rules, paper = load_rules(path, market), load_account(market)
+    batch = datetime.now(timezone.utc).date()
+    report = us_close.for_trading(STATE, batch)
     with run_lock(), localcontext() as ctx:
         ctx.prec = 128
         now = datetime.now(timezone.utc)
+        require(now.date() == batch, "生成日报期间 UTC 日期已变更，请重新运行")
+        require(load_rules(path, market) == rules and load_account(market) == paper,
+                "生成日报期间输入已变更，请重新运行")
         day = now.date().isoformat()
         symbols = sorted(set(rules["universe"]["symbols"]) | set(paper["positions"]))
         pending = folder / "pending_proposals.jsonl"
@@ -462,13 +477,19 @@ def run_perp_phase(phase, market):
         title = {"a": "阶段 A 研究", "b": "阶段 B 风控复核", "paper": "模拟预览"}[phase]
         print(f"{network_label('[mainnet]')} {day} UTC | {paint(title, 'info')} | "
               f"{market_label(market)} | 公开行情", flush=True)
-        data = perp_trade.snapshots(market, symbols, now.date(), held=paper["positions"] if phase == "paper" else None)
+        enhanced = rules.get("strategy", {}).get("mode") == "enhanced"
+        data = perp_trade.snapshots(market, symbols, now.date(), enhanced=enhanced, as_of=now,
+                                    filters=rules.get("strategy", {}).get("filters"),
+                                    held=paper["positions"] if phase == "paper" else None)
+        perp_trade.apply_research(data, report, rules)
         records = []
         for symbol, snap in data.items():
             tick = snap["ticker"]
             records.append(dict(date=day, timestamp=now.strftime("%H:%M:%S"), market=market, symbol=symbol,
                                 mode="dry_run", stage="thesis" if phase == "a" else "risk_check",
                                 direction=snap["direction"], last_close=snap["last_close"],
+                                analysis=snap.get("analysis"), score=snap.get("score"),
+                                stock_screen=snap.get("screen"), stop_fraction=snap.get("stop"),
                                 close_date=snap["close_date"], mark=str(snap["mark"]),
                                 funding_rate=tick.get("fundingRate"), bid=tick.get("bid1Price"),
                                 ask=tick.get("ask1Price"), placed=False))
@@ -478,6 +499,11 @@ def run_perp_phase(phase, market):
                         "收盘信号已变化，请重新运行阶段 A")
             _, defaults = perp_defaults(market)
             cfg = {k: Decimal(str(v)) if k.endswith(("_usdt", "_bps")) else v for k, v in defaults.items()}
+            if enhanced and (folder / "auto.json").is_file():
+                from scripts.auto_trade import settings
+                live = settings(folder, market)
+                for key in ("max_order_usdt", "max_daily_usdt", "max_orders_per_day", "max_spread_bps"):
+                    cfg[key] = live[key]
             cfg.update(symbols=symbols, leverage=rules["execution"]["leverage"])
             book = dict(keyId=None, allocation=str(paper["net_deposits_usdt"]), orders=[])
             held = {s: dict(p, quantity=Decimal(str(p["quantity"])), average_cost=Decimal(str(p["average_cost"])))
@@ -485,7 +511,7 @@ def run_perp_phase(phase, market):
             account = (Decimal(str(paper["cash_usdt"])), held, Decimal(str(paper["daily_realized_usdt"])),
                        Decimal(str(paper["weekly_realized_usdt"])))
             intents, notes = perp_trade.plan(book, account, data, rules, cfg, now.date())
-            perp_trade.show(data, intents, notes)
+            perp_trade.show(data, intents, notes, rules=rules)
             previews = {r["symbol"]: {k: r[k] for k in ("side", "price", "qty", "reduceOnly")} for r in intents}
             for row in records:
                 row.update(reason=notes[row["symbol"]], preview=previews.get(row["symbol"]), leverage=cfg["leverage"])
@@ -562,6 +588,13 @@ def command_parser():
                                  help="demo 模拟盘（默认），mainnet 主网")
     watchlist = commands.add_parser("watchlist", help="离线查看自选和自动交易白名单", allow_abbrev=False)
     watchlist.add_argument("--market", choices=MARKETS, help="默认列出全部市场")
+    report = commands.add_parser("report", help="生成或复用美股收盘日报，不下单", allow_abbrev=False)
+    timing = report.add_mutually_exclusive_group()
+    timing.add_argument("--daily", action="store_true", help="立即检查并在每天北京时间 08:00 生成")
+    timing.add_argument("--retry", action="store_true", help="仅重试失败或损坏的当日日报")
+    compare = commands.add_parser("compare", help="对比同条件的两份永续回测结果", allow_abbrev=False)
+    compare.add_argument("baseline", type=Path, help="原策略回测目录")
+    compare.add_argument("candidate", type=Path, help="增强策略回测目录")
     quote = commands.add_parser("quote", help="查询公开行情和产品类型", allow_abbrev=False)
     quote.add_argument("--market", choices=MARKETS, default="spot", help=market_help)
     quote.add_argument("--symbols", "--symbol", nargs="+", required=True, metavar="交易对", help="多个交易对用空格分隔")
@@ -570,6 +603,12 @@ def command_parser():
     paper.add_argument("--market", choices=("linear",), default="linear", help="仅支持 USDT 永续")
     backtest = commands.add_parser("backtest", help="回测日线策略", allow_abbrev=False)
     backtest.add_argument("--market", choices=MARKETS, default="spot", help=market_help)
+    backtest.add_argument("--strategy", choices=("legacy", "enhanced"), help="覆盖本次永续回测策略")
+    backtest.add_argument("--hourly-csv", type=Path, metavar="文件", help="增强永续回测配套 UTC 小时线")
+    backtest.add_argument("--intraday-stops", action="store_true", help="增强回测按小时开盘价复核止损")
+    backtest.add_argument("--min-adx", type=float, help="仅本次增强回测覆盖最低 ADX")
+    backtest.add_argument("--min-volume-ratio", type=float, help="仅本次增强回测覆盖最小量比")
+    backtest.add_argument("--max-atr-pct", type=float, help="仅本次增强回测覆盖 ATR/收盘价上限，例如 0.08")
     backtest.add_argument("--leverage", type=int, choices=(1, 2, 3), default=1, help="永续杠杆倍数（默认 1）")
     backtest.add_argument("--start", metavar="日期", help="起始日（UTC，YYYY-MM-DD）")
     backtest.add_argument("--end", metavar="日期", help="结束日（含当天，最晚为 UTC 昨日）")
@@ -585,7 +624,7 @@ def command_parser():
     auto.add_argument("--market", choices=MARKETS, default="spot", help=market_help)
     action = auto.add_mutually_exclusive_group()
     action.add_argument("--submit", choices=NETWORKS, help="按 auto.json 选定的环境提交限价 IOC 订单")
-    action.add_argument("--sync", choices=NETWORKS, help="在指定环境对账，不下单")
+    action.add_argument("--sync", choices=NETWORKS, help="只对账不下单，Demo 永续同时核实手动全平成交")
     action.add_argument("--check-positions", choices=NETWORKS, help="只读检查永续仓位、挂单和杠杆，不下单")
     action.add_argument("--sync-leverage", choices=("demo",),
                         help="按永续配置同步 Demo 空仓合约的杠杆，不下单")
@@ -605,6 +644,11 @@ def main():
             init()
         elif args.command in (None, "check"):
             preflight()
+        elif args.command == "report":
+            us_close.run(STATE, daily=args.daily, retry=args.retry)
+        elif args.command == "compare":
+            from scripts.strategy_review import compare
+            print(compare(args.baseline, args.candidate, terminal=True))
         elif args.command == "watchlist":
             for market in (args.market,) if args.market else MARKETS:
                 show_watchlist(market)
@@ -618,7 +662,13 @@ def main():
             else:
                 rules = load_rules(path, args.market) if path.is_file() else perp_defaults(args.market)[0]
                 args.symbols = args.symbols or rules["universe"]["symbols"]
-            run(args, rules, state)
+                if ((args.strategy or rules.get("strategy", {}).get("mode")) == "enhanced"
+                        and (state / "auto.json").is_file()):
+                    from scripts.auto_trade import settings
+                    limits = settings(state, args.market)
+                    args.limits_cfg = {k: float(limits[k]) for k in ("max_order_usdt", "max_daily_usdt")}
+                    args.limits_cfg["max_orders_per_day"] = limits["max_orders_per_day"]
+            run(args, rules, TEST_OUTPUT)
         elif args.command == "quote":
             from scripts.markets import quote
             for symbol in args.symbols:

@@ -75,6 +75,7 @@ class LauncherTests(unittest.TestCase):
         self.state = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "state"
         stack.enter_context(patch.object(app, "STATE", self.state))
         stack.enter_context(patch.object(app, "ENV_FILE", self.state.parent / ".env"))
+        stack.enter_context(patch.object(app.us_close, "for_trading", return_value=None))
         stack.enter_context(redirect_stdout(io.StringIO()))
         self.process = stack.enter_context(patch.object(app.subprocess, "run",
                                                         side_effect=AssertionError("Unexpected CLI call")))

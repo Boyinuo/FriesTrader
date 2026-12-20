@@ -1,5 +1,7 @@
 .claude/
 logs/
+/.cache/
+/.test/
 /.friestrader/
 /pending_proposals.jsonl
 /trade_log.jsonl

@@ -71,12 +71,13 @@ def _summary(equity, trades, initial_cash, open_count):
 
 
 def simulate(rules, bars, start, end, initial_cash, fee_rate, slippage, *,
-             market="spot", leverage=1, funding=None):
+             market="spot", leverage=1, funding=None, hourly=None, limits_cfg=None,
+             intraday_stops=False):
     """Replay an inclusive UTC range with the same decide() used by the live runner.
 
     Daily bars before start are warm-up only. On day T, only prior bars and T's
-    open are visible to the strategy. No orders fill at a hypothetical intraday
-    stop price. Open positions are valued at the final close without liquidation.
+    open are visible to entry decisions. Optional hourly exits use the next
+    observed open, never a hypothetical stop fill. Final holdings are marked.
     """
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     if (last < first or first.isoformat() != start or last.isoformat() != end
@@ -90,7 +91,7 @@ def simulate(rules, bars, start, end, initial_cash, fee_rate, slippage, *,
     if category(market) == "linear":
         from scripts.perp_backtest import replay
         result = replay(rules, bars, first, last, initial_cash, fee_rate, slippage, leverage, funding,
-                        market=market)
+                        market=market, hourly=hourly, limits_cfg=limits_cfg, intraday_stops=intraday_stops)
         stats = _summary(result["equity"], result["trades"], initial_cash, len(result["positions"]))
         stats["close_count"] = stats.pop("sell_count")
         result["summary"] = {**stats, "market": market, "leverage": leverage, **result.pop("metrics")}

@@ -21,12 +21,20 @@ class PerpetualTest(unittest.TestCase):
         self.root = temp / "state"
         stack.enter_context(patch.object(app, "STATE", self.root))
         stack.enter_context(patch.object(app, "ENV_FILE", temp / ".env"))
+        stack.enter_context(patch.object(app.us_close, "for_trading", return_value=dict(
+            day="2026-11-25", session="2026-11-24", market_risk="低", bias_scale=100,
+            stocks=[dict(ticker="ANT", risk="低", bias=0)])))
         stack.enter_context(patch("scripts.market_data.urlopen", side_effect=AssertionError("Unexpected HTTP")))
         stack.enter_context(patch("subprocess.run", side_effect=AssertionError("Unexpected process")))
         self.output = stack.enter_context(redirect_stdout(StringIO()))
         app.init()
         self.market_name = "linear"
         self.state = self.root / self.market_name
+        # These original regression fixtures intentionally provide just 20 closes.
+        rules = self.read("risk_rules.json")
+        self.assertEqual(rules["strategy"]["mode"], "enhanced")
+        rules["strategy"]["mode"] = "legacy"
+        (self.state / "risk_rules.json").write_text(json.dumps(rules), encoding="utf-8")
         self.cfg = self.read("auto.json")
         self.select("ANTUSDT")
         self.now = datetime(2026, 11, 25, 0, 1, tzinfo=timezone.utc)
@@ -85,6 +93,103 @@ class PerpetualTest(unittest.TestCase):
     def next_demo_cycle(self):
         self.now += timedelta(minutes=5)
         self.demo_cycle()
+
+    def web_close(self, *, next_day=False):
+        self.configure(enabled=True)
+        self.invoke("--submit", "demo")
+        entry, = self.book()["orders"]
+        self.now += timedelta(days=int(next_day), minutes=5)
+        self.size, self.side, self.average = "0", "", ""
+        stamp = int(self.now.timestamp() * 1000) - 1_000
+        opened = dict(symbol=self.symbol, orderId=entry["orderId"], orderLinkId=entry["orderLinkId"],
+                      execId="entry", execType="Trade", createType="CreateByUser", side=entry["side"],
+                      execTime=str(entry["fill_time_ms"]), execQty=entry["filled"], execValue=entry["value"],
+                      execPrice=entry["price"], execFee=entry["quote_fee"], feeCurrency="USDT", closedSize="0")
+        qty = Decimal(entry["filled"])
+        closed = dict(opened, orderId="external", orderLinkId="", execId="exit", createType="CreateByClosing",
+                      side="Sell", execTime=str(stamp), execPrice="101", execValue=str(qty * 101),
+                      closedSize=entry["filled"], execFee="0.02")
+        fills = [closed, dict(opened, execType="Funding", execId="funding", execTime=str(stamp-1)), opened]
+
+        def exchange(network, op, **fields):
+            if op == "executions":
+                self.assertEqual((network, fields["symbol"], fields["market"]), ("demo", self.symbol, "linear"))
+                return dict(fills=fills)
+            if op == "funding":
+                self.assertLess(fields["endTime"], stamp)
+                return {"events": [dict(id="fund", transactionTime=str(stamp-1), funding="-0.1")]}
+            return self.exchange(network, op, **fields)
+
+        self.private.reset_mock()
+        self.private.side_effect = exchange
+        self.history.reset_mock()
+        return fills
+
+    def test_demo_loop_imports_before_signals_once_and_honors_manual_exit_day(self):
+        fills = self.web_close(next_day=True)
+        path = self.state / "auto-demo.json"
+        original = path.read_bytes()
+        entry = self.book()["orders"][0]
+        with patch.object(perp_trade.us_close, "start", wraps=perp_trade.us_close.start) as research:
+            def check_before_quotes(*args, **kw):
+                self.assertIn("manual_closes", self.book())
+                self.assertTrue(research.called)
+                return self.bars(*args, **kw)
+            self.history.side_effect = check_before_quotes
+            self.demo_cycle()
+            self.next_demo_cycle()
+        book = self.book()
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual([c.args[1] for c in self.private.call_args_list].count("executions"), 1)
+        self.assertEqual([c.args[1] for c in self.private.call_args_list].count("funding"), 2)
+        self.assertEqual(book["orders"], [entry])
+        self.assertEqual(book["manual_closes"], [dict(after=entry["orderLinkId"], symbol=self.symbol, fills=fills[:1])])
+        backup, = (self.state / "backups").glob("*.json")
+        self.assertEqual(backup.read_bytes(), original)
+        wallet, held, daily, weekly = perp_trade.portfolio(book, self.now.date())
+        net = Decimal(entry["filled"]) - Decimal("0.12")
+        self.assertEqual((held, daily, weekly), ({}, net, net - Decimal("0.01")))
+        self.assertEqual(wallet, Decimal(book["allocation"]) + weekly)
+        self.assertIn("今日已手动平仓", self.output.getvalue())
+        self.assertNotIn(self.symbol, perp_trade.perp_closes.closed_on(book, self.now.date() + timedelta(days=1)))
+
+    def test_sync_web_close_even_when_disabled_and_without_restarting_a_cycle(self):
+        fills = self.web_close()
+        first = fills[0]
+        half = Decimal(first["execQty"]) / 2
+        first.update(execQty=str(half), closedSize=str(half), execValue=str(half * 101), execFee="0.01")
+        fills.insert(1, dict(first, execId="exit2"))
+        self.configure(enabled=False)
+        (self.root / "AUTO_STOP").touch()
+        for _ in range(2):
+            self.invoke("--sync", "demo")
+        self.assertEqual(len(self.book()["manual_closes"]), 1)
+        self.assertEqual(len(self.creates), 1)
+        self.history.assert_not_called()
+        self.assertEqual(perp_trade.portfolio(self.book(), self.now.date())[1], {})
+
+    def test_manual_adjustment_or_unproved_close_stops_before_research_and_leaves_book_intact(self):
+        fills = self.web_close()
+        original = self.book()
+        close = fills[0]
+        for change in (dict(createType="CreateByUser"), dict(side="Buy"), dict(closedSize="0"),
+                       dict(execQty="0.1", closedSize="0.1", execValue="10.1"), dict(feeCurrency="BTC"),
+                       dict(execTime=fills[-1]["execTime"]), dict(execId="entry"), dict(execType="BustTrade")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                fills[0] = dict(close, **change)
+                self.demo_cycle()
+        fills[0] = close
+        with patch.object(perp_trade.perp_funding, "refresh", side_effect=ValueError("资金费异常")), \
+                self.assertRaisesRegex(ValueError, "资金费异常"):
+            self.demo_cycle()
+        for size, side in (("0.1", "Buy"), ("1", "Sell")):
+            self.size, self.side = size, side
+            with self.assertRaisesRegex(ValueError, "持仓方向或数量"):
+                self.demo_cycle()
+        self.assertEqual(self.book(), original)
+        self.assertFalse((self.state / "backups").exists())
+        self.history.assert_not_called()
+        self.assertEqual(len(self.creates), 1)
 
     def bars(self, symbols, start, end, *, market, network):
         self.assertEqual(market, self.market_name)

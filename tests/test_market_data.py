@@ -66,6 +66,20 @@ class CsvTests(unittest.TestCase):
 
 
 class BybitTests(unittest.TestCase):
+    @patch("scripts.market_data.public_get")
+    def test_daily_errors_name_the_missing_or_invalid_field(self, get):
+        for index, value, issue in ((5, "", "成交量数据缺失"), (5, None, "成交量数据缺失"),
+                                    (5, "-1", "成交量数据无效"), (6, "NaN", "成交额数据无效"),
+                                    (4, " ", "收盘价数据缺失"), (1, "0", "开盘价数据无效")):
+            with self.subTest(index=index, value=value):
+                get.return_value = page(0)
+                get.return_value["list"][0][index] = value
+                with self.assertRaisesRegex(ValueError, f"{SYMBOL} {START} 日线{issue}"):
+                    load_bars([SYMBOL], START, START)
+        get.return_value = page(0)
+        get.return_value["list"][0][5:] = ["0", "0"]
+        self.assertEqual(load_bars([SYMBOL], START, START)[SYMBOL][0]["volume"], 0)
+
     @patch("scripts.market_data.urlopen")
     def test_public_default_is_mainnet_and_network_never_coerces_booleans_or_old_testnet(self, request):
         request.return_value = io.BytesIO(b'{"retCode":0,"result":{}}')

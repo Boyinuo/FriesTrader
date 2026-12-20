@@ -6,6 +6,8 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__" and sys.pycache_prefix is None and not sys.dont_write_bytecode:
+    sys.pycache_prefix = str(ROOT / ".cache" / "python")
 if not __package__ and str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

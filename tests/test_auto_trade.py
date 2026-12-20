@@ -20,6 +20,7 @@ class AutoTests(unittest.TestCase):
         self.state = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "state"
         stack.enter_context(patch.object(app, "STATE", self.state))
         stack.enter_context(patch.object(app, "ENV_FILE", self.state.parent / ".env"))
+        stack.enter_context(patch.object(app.us_close, "for_trading", return_value=None))
         self.output = stack.enter_context(redirect_stdout(StringIO()))
         stack.enter_context(patch("subprocess.run", side_effect=AssertionError("Unexpected process")))
         stack.enter_context(patch("scripts.market_data.urlopen", side_effect=AssertionError("Unexpected HTTP")))

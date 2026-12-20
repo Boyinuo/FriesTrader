@@ -35,6 +35,17 @@ def validate_symbol(market, symbol):
     return _check_usdt_symbol(symbol)
 
 
+def perpetual_class(item):
+    """Classify linear instruments from exchange metadata, never from the symbol."""
+    kind = item.get("symbolType")
+    # An explicit empty type denotes crypto. Missing metadata is not equivalent.
+    if kind == "" and item.get("marketRegion", "") == "" and item.get("underlyingTicker", "") == "":
+        return "crypto-perp"
+    if kind == "commodity" or (kind == "stock" and item.get("marketRegion") == "US"):
+        return "tradfi-perp"
+    return None
+
+
 def validate_instrument(market, symbol, item):
     """Reject mismatched instruments even when markets share a symbol or category."""
     market = normalize_market(market)
@@ -53,13 +64,8 @@ def validate_instrument(market, symbol, item):
 
     if item.get("contractType") != "LinearPerpetual" or item.get("settleCoin") != "USDT":
         raise ValueError(f"{symbol} 仅支持 USDT 结算的永续合约")
-    # Bybit reports an explicit empty symbolType for BTCUSDT and ETHUSDT.
-    # Missing or unrecognised classifications cannot safely default to crypto.
-    kind = item.get("symbolType")
-    crypto = kind == "" and item.get("marketRegion", "") == "" and item.get("underlyingTicker", "") == ""
-    tradfi = kind == "commodity" or (kind == "stock" and item.get("marketRegion") == "US")
-    if not ((crypto and market in ("linear", "crypto-perp"))
-            or (tradfi and market in ("linear", "tradfi-perp"))):
+    product = perpetual_class(item)
+    if product is None or market not in ("linear", product):
         raise ValueError(f"{symbol} 合约类型不符，请检查 --market {market}")
     return item
 

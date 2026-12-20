@@ -129,6 +129,7 @@ class PerpReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             args = ("--start", day(0), "--end", day(180), "--leverage", "3")
             folder = self.run_command(Path(temp), "linear", "--demo", *args)
+            self.assertEqual(folder.parent, Path(temp) / "backtests" / "linear")
             stats = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(stats["market"], "linear")
             self.assertEqual(stats["leverage"], 3)

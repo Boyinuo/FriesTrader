@@ -5,11 +5,12 @@ from decimal import Decimal, InvalidOperation
 import os
 import re
 import sys
+import unicodedata
 
 
 _COLORS = {
     "label": 96, "symbol": 96, "secondary": 93, "heading": 95,
-    "info": 94, "success": 92, "warning": 93, "error": 91,
+    "info": 94, "success": 92, "warning": 93, "elevated": "38;5;208", "error": 91,
 }
 _MARKETS = {"spot": "info", "linear": "heading"}
 _MARKET_NAMES = {"spot": "现货", "linear": "USDT 永续"}
@@ -73,6 +74,18 @@ def paint(text, role="label", *, file=None):
     if not text or not colors_enabled(file):
         return text
     return f"\033[{_COLORS[role]}m{text}\033[0m"
+
+
+def display_width(text):
+    """Count terminal cells for our coloured Chinese labels and ASCII values."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1
+               for ch in plain if not unicodedata.combining(ch))
+
+
+def pad_cell(text, width, *, right=False):
+    spaces = " " * (width - display_width(text))
+    return spaces + text if right else text + spaces
 
 
 def highlight(text, kind="amount"):

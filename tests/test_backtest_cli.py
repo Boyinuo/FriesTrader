@@ -47,14 +47,15 @@ class BacktestCliTests(unittest.TestCase):
         proc = subprocess.run([
             sys.executable, "-B", "-c",
             "import sys, pathlib, friestrader as f; from unittest.mock import patch; "
-            "f.STATE = pathlib.Path(sys.argv.pop(1)); "
+            "root = pathlib.Path(sys.argv.pop(1)); "
+            "f.STATE = root / '.friestrader'; f.TEST_OUTPUT = root / '.test'; "
             "patch('scripts.market_data.urlopen', side_effect=AssertionError('Network access')).start(); "
             "sys.exit(f.main())",
             str(self.state), "backtest", "--demo",
         ], cwd=ROOT, capture_output=True, timeout=30, check=True)
         self.assertIn("虚构行情演示", proc.stdout.decode("utf-8"))
-        self.assertEqual(list(self.state.iterdir()), [self.state / "backtests"])
-        folder, = (self.state / "backtests").iterdir()
+        self.assertEqual(list(self.state.iterdir()), [self.state / ".test"])
+        folder, = (self.state / ".test" / "backtests" / "spot").iterdir()
         self.assertEqual({p.name for p in folder.iterdir()},
                          {"report.html", "summary.json", "trades.csv", "equity.csv", "candles.csv"})
         report = (folder / "report.html").read_text(encoding="utf-8")
@@ -123,7 +124,7 @@ class BacktestCliTests(unittest.TestCase):
     def test_write_failure_does_not_publish_partial_run(self):
         with patch.object(backtest, "_csv", side_effect=OSError("disk full")), self.assertRaises(OSError):
             self.run_command("--demo", "--start", "2025-02-01", "--end", "2025-02-01")
-        self.assertEqual(list((self.state / "backtests").iterdir()), [])
+        self.assertEqual(list((self.state / "backtests" / "spot").iterdir()), [])
 
 
 if __name__ == "__main__":

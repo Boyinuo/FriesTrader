@@ -25,11 +25,12 @@ class ReportColors(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name)
 
-    def replay(self, market, force):
+    def replay(self, market, force, *options):
         rules = (friestrader.load_rules(ROOT / "risk_rules.json") if market == "spot"
                  else friestrader.perp_defaults(market)[0])
         args = friestrader.command_parser().parse_args(
-            ["backtest", "--market", market, "--demo", "--start", "2025-01-01", "--end", "2025-02-01"])
+            ["backtest", "--market", market, "--demo", "--start", "2025-01-01", "--end", "2025-02-01",
+             *options])
         stream = io.StringIO()
         with patch.dict(os.environ, FORCE_COLOR=force, NO_COLOR=""), redirect_stdout(stream), \
                 patch("scripts.market_data.urlopen", side_effect=AssertionError("Unexpected network")):
@@ -61,6 +62,22 @@ class ReportColors(unittest.TestCase):
                 self.assertEqual(exports, baseline)
                 self.assertFalse(any(b"\x1b" in data for data in exports.values()))
                 self.assertEqual(stats["parameters"]["market"], market)
+
+    def test_enhanced_replay_status_and_counts_keep_exports_plain(self):
+        options = ("--strategy", "enhanced", "--intraday-stops")
+        plain, baseline = self.replay("linear", "0", *options)
+        output, exports = self.replay("linear", "1", *options)
+        self.assertEqual(ANSI.sub("", output), plain)
+        self.assertIn("\x1b[95m增强策略\x1b[0m | \x1b[94m整点复核止损\x1b[0m", output)
+        self.assertIn("\x1b[93m未使用 AI 日报\x1b[0m", output)
+        stats = json.loads(exports["summary.json"])
+        for key, label, code in (("blocked_exits", "限额阻止退出", "1;91"),
+                                 ("partial_exits", "部分减仓", "1;93")):
+            count = stats[key]
+            expected = code if count else "90"
+            self.assertIn(f"\x1b[93m{label}\x1b[0m \x1b[{expected}m{count} 次\x1b[0m", output)
+        self.assertEqual(exports, baseline)
+        self.assertFalse(any(b"\x1b" in data for data in exports.values()))
 
     def demo(self, *options, no_color=""):
         return subprocess.check_output(

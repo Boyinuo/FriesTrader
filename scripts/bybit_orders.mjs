@@ -89,7 +89,8 @@ function validate(input) {
   const allowed = ['network', 'op'];
   if (Object.hasOwn(input, 'market')) {
     // Legacy books retain their original IDs only for settlement and reconciliation.
-    check((market === 'linear' && ['position', 'margin', 'funding', 'status', 'create', 'setLeverage'].includes(op))
+    check((market === 'linear' && (['position', 'margin', 'funding', 'status', 'create', 'setLeverage'].includes(op)
+      || (network === 'demo' && op === 'executions')))
       || (legacyPerps.includes(market) && ['status', 'funding'].includes(op)), invalid);
     allowed.push('market');
   } else {
@@ -99,7 +100,7 @@ function validate(input) {
     allowed.push('keyId', 'symbol');
     check(validSymbol(symbol), invalid);
   }
-  if (op === 'funding') {
+  if (op === 'funding' || op === 'executions') {
     const { startTime, endTime } = input;
     allowed.push('startTime', 'endTime');
     check([startTime, endTime].every(t => Number.isSafeInteger(t) && t >= 1e12 && t < 1e13)
@@ -209,6 +210,7 @@ function authorizeCreate(input) {
       match.push('reduceOnly');
     } else {
       check([undefined, 'spot'].includes(cfg.market) && [undefined, 'spot'].includes(book.market), denied);
+      check(!Object.hasOwn(book, 'manual_closes'), denied);
     }
     check(row?.date === today && row.status === 'Pending' && !Object.hasOwn(row, 'orderId')
       && match.every(field => row[field] === input[field]), denied);
@@ -222,9 +224,10 @@ function authorizeCreate(input) {
     const notional = order => units(order.price) * units(order.qty);
     check(notional(row) <= units(String(caps[0])) * scale
       && attempts.reduce((sum, order) => sum + notional(order), 0n) <= units(String(caps[1])) * scale, denied);
+    const expected = market ? confirmedSize(book, symbol, row) : undefined;
     // Check last, including broken symlinks. Permissions errors must also block.
     check(!lstatSync(resolve(state, 'AUTO_STOP'), { throwIfNoEntry: false }), denied);
-    return { leverage: cfg.leverage, orders: book.orders };
+    return { leverage: cfg.leverage, expected };
   } catch {
     throw new SafeError(denied);
   }
@@ -373,6 +376,32 @@ async function demoSpotBudget(auth) {
   return min(free, min(usd, usd * owned / units(coin.usdValue)));
 }
 
+// Read a single Demo contract's fills, including non-trade events so reconciliation can reject them.
+async function executions({ symbol, startTime, endTime }, send) {
+  const params = { startTime, endTime, limit: 100 };
+  const cursors = new Set(), fills = [];
+  for (;;) {
+    const page = await send('/v5/execution/list', params);
+    check(page.category === 'linear' && Array.isArray(page.list) && page.list.length <= params.limit,
+      'Invalid execution history');
+    for (const row of page.list) {
+      check(row?.symbol === symbol && typeof row.execTime === 'string' && /^\d{13}$/.test(row.execTime)
+        && Number(row.execTime) >= startTime && Number(row.execTime) <= endTime, 'Unexpected execution');
+      const { orderId, orderLinkId, execId, execType, createType, side, execTime, execQty, execValue,
+        execPrice, execFee, feeCurrency, closedSize } = row;
+      fills.push({ symbol, orderId, orderLinkId, execId, execType, createType, side, execTime, execQty,
+        execValue, execPrice, execFee, feeCurrency, closedSize });
+    }
+    if (page.nextPageCursor === '' || (page.list.length === 0 && page.nextPageCursor === null)) break;
+    check(typeof page.nextPageCursor === 'string', 'Invalid execution cursor');
+    const cursor = decodeURIComponent(page.nextPageCursor);
+    check(!cursors.has(cursor) && cursors.size < 16, 'Invalid execution cursor');
+    cursors.add(cursor);
+    params.cursor = cursor;
+  }
+  return { fills };
+}
+
 async function funding({ network, symbol, startTime, endTime }, auth) {
   // Transaction logs have no server-side symbol filter. Keep other positions private.
   const params = { accountType: 'UNIFIED', category: 'linear', currency: 'USDT', type: 'SETTLEMENT',
@@ -445,6 +474,88 @@ function signedSize(side, size) {
   return decimal(size, true) ? (side === 'Buy' ? 1n : -1n) * units(size) : 0n;
 }
 
+// Only an entire, independently recorded Demo web close can cancel an automatic entry.
+// Multiple executions of the same close may arrive in reverse chronological order.
+function manualCloseTime(entry, fills, now, orderIds, execIds) {
+  const { orderId } = fills[0];
+  check(typeof orderId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(orderId) && !orderIds.has(orderId));
+  orderIds.add(orderId);
+  let total = 0n, last = 0;
+  for (const fill of fills) {
+    check(Object.keys(fill).length === 14 && fill.symbol === entry.symbol && fill.orderId === orderId
+      && fill.orderLinkId === '' && fill.execType === 'Trade' && fill.createType === 'CreateByClosing'
+      && fill.side === (entry.side === 'Buy' ? 'Sell' : 'Buy') && fill.feeCurrency === 'USDT'
+      && typeof fill.execId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(fill.execId)
+      && !execIds.has(fill.execId) && typeof fill.execTime === 'string' && /^\d{13}$/.test(fill.execTime));
+    execIds.add(fill.execId);
+    const time = Number(fill.execTime);
+    check(time > entry.fill_time_ms && time <= now
+      && (!last || Math.floor(time / 86400000) === Math.floor(last / 86400000)));
+    last = Math.max(last, time);
+    const qty = units(fill.execQty), value = units(fill.execValue);
+    const difference = units(fill.execPrice) * qty - value * scale;
+    // Match the one-USDT-quantum tolerance in the Python execution check.
+    check(qty === units(fill.closedSize) && units(fill.execFee, false) < value
+      && (difference < 0n ? -difference : difference) <= units('0.00000001') * scale);
+    total += qty;
+  }
+  check(total === units(entry.filled));
+  return last;
+}
+
+// Replay closes immediately after their matched entry, outside automatic order limits.
+function confirmedSize(book, symbol, pending = null) {
+  const closes = new Map(), affected = new Set();
+  if (Object.hasOwn(book, 'manual_closes')) {
+    check(book.network === 'demo' && book.market === 'linear' && Array.isArray(book.manual_closes));
+    for (const close of book.manual_closes) {
+      check(Object.keys(close).length === 3 && validSymbol(close.symbol)
+        && typeof close.after === 'string' && /^ft-[0-9a-f]{32}$/.test(close.after) && !closes.has(close.after)
+        && Array.isArray(close.fills) && close.fills.length > 0);
+      closes.set(close.after, close);
+      affected.add(close.symbol);
+    }
+  }
+  const now = Date.now(), positions = new Map(), last = new Map(), execIds = new Set(), links = new Set();
+  const orderIds = new Set(closes.size ? book.orders.map(row => row.orderId) : []);
+  for (const row of book.orders) {
+    const tracked = affected.has(row.symbol);
+    if (row === pending || (pending && row.symbol !== symbol && !tracked)) continue;
+    check(['Filled', 'PartiallyFilledCanceled', 'Cancelled', 'Rejected', 'Deactivated'].includes(row.status));
+    if (row.symbol !== symbol && !tracked) continue;
+    const delta = signedSize(row.side, row.filled);
+    if (!delta) continue;
+    const before = positions.get(row.symbol) ?? 0n;
+    let after = before + delta;
+    if (tracked) {
+      check(!links.has(row.orderLinkId) && Number.isSafeInteger(row.fill_time_ms) && row.fill_time_ms >= 1e12
+        && row.fill_time_ms > (last.get(row.symbol) ?? 0) && row.fill_time_ms <= now
+        && ['Filled', 'PartiallyFilledCanceled', 'Cancelled'].includes(row.status));
+      links.add(row.orderLinkId);
+      check(row.reduceOnly === false ? before === 0n
+        : row.reduceOnly === true && before * delta < 0n && before * after >= 0n);
+      last.set(row.symbol, row.fill_time_ms);
+      const close = closes.get(row.orderLinkId);
+      if (close) {
+        check(!row.reduceOnly && close.symbol === row.symbol
+          && row.orderLinkId === orderLinkId([book.keyId, book.market, row.date, row.symbol]));
+        const filled = units(row.filled), requested = units(row.qty);
+        check(filled <= requested && (row.status === 'Filled') === (filled === requested));
+        const time = manualCloseTime(row, close.fills, now, orderIds, execIds);
+        if (pending && !pending.reduceOnly && row.symbol === symbol) {
+          check(Math.floor(time / 86400000) !== Math.floor(now / 86400000));
+        }
+        last.set(row.symbol, time);
+        closes.delete(row.orderLinkId);
+        after = 0n;
+      }
+    }
+    positions.set(row.symbol, after);
+  }
+  check(closes.size === 0);
+  return positions.get(symbol) ?? 0n;
+}
+
 // A separate, explicit Demo operation. No Pending order or trading cycle is created.
 function authorizeLeverage({ network, symbol, keyId, leverage, market, confirm }) {
   const state = resolve(root, '.friestrader');
@@ -467,12 +578,7 @@ function authorizeLeverage({ network, symbol, keyId, leverage, market, confirm }
       check(book.version === 1 && book.network === network && book.market === market && book.keyId === keyId
         && book.leverage === leverage && units(book.allocation) === units(String(cfg.allocation_usdt))
         && Array.isArray(book.orders));
-      let expected = 0n;
-      for (const row of book.orders) {
-        check(['Filled', 'PartiallyFilledCanceled', 'Cancelled', 'Rejected', 'Deactivated'].includes(row.status));
-        if (row.symbol === symbol) expected += signedSize(row.side, row.filled);
-      }
-      check(expected === 0n);
+      check(confirmedSize(book, symbol) === 0n);
     }
     check(!exists(resolve(state, 'AUTO_STOP')));
   } catch {
@@ -511,16 +617,10 @@ async function checkPerpetual(input, auth, send) {
     position(send, symbol, network), reduceOnly ? null : margin(network, auth), send('/v5/market/instruments-info'),
   ]);
   // Re-read the shared stop, lock and pending intent after the last network check.
-  const { leverage, orders } = authorizeCreate(input);
+  const { leverage, expected } = authorizeCreate(input);
   checkContract(contract, input, leverage);
   check(!pos.openOrders && units(pos.leverage) === units(String(leverage)),
     'Existing open orders or unexpected account leverage');
-  let expected = 0n;
-  for (const row of orders) {
-    if (row.symbol !== symbol || row.status === 'Pending') continue;
-    check(['Filled', 'PartiallyFilledCanceled', 'Cancelled', 'Rejected', 'Deactivated'].includes(row.status));
-    expected += signedSize(row.side, row.filled);
-  }
   check(expected === signedSize(pos.side, pos.size), 'Exchange position differs from confirmed ledger fills');
   if (reduceOnly) {
     check(pos.side && pos.side !== side && units(qty) <= units(pos.size), 'Invalid position reduction');
@@ -540,6 +640,7 @@ async function execute(input, auth) {
   const send = (path, params) => request(network, auth, path, { category, symbol, ...params });
   if (op === 'setLeverage') return setDemoLeverage(input, send);
   if (op === 'position') return position(send, symbol, network);
+  if (op === 'executions') return executions(input, send);
   if (op === 'margin') return margin(network, auth);
   if (op === 'funding') return funding(input, auth);
   if (op === 'quota' && side === 'Sell') {
@@ -607,7 +708,7 @@ try {
   check(process.argv.length === 2, 'Expected a single JSON request on stdin');
   const input = JSON.parse(readFileSync(0, 'utf8'));
   notSent = input?.op === 'create';
-  pollingRead = ['position', 'margin', 'quota', 'funding'].includes(input?.op);
+  pollingRead = ['position', 'margin', 'quota', 'funding', 'executions'].includes(input?.op);
   const auth = preflight(input);
   const result = await execute(input, auth);
   console.log(JSON.stringify({ ok: true, result }));

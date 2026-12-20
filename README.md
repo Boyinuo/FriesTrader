@@ -21,6 +21,9 @@
 
 | 想做什么 | 命令 | 需要交易密钥 |
 | --- | --- | --- |
+| 只生成或查看今天的美股收盘日报 | `python friestrader.py report` | 否 |
+| 复核增强永续信号和美股筛选结果 | `python friestrader.py paper --market linear` | 否 |
+| 离线体验增强永续策略 | `python friestrader.py backtest --market linear --strategy enhanced --demo` | 否 |
 | 离线体验日线回测与中文报告 | `python friestrader.py backtest --demo` | 否 |
 | 用 Bybit 主网公开日线回测 | `python friestrader.py backtest --start 2025-01-01 --end 2025-12-31 --symbols BTCUSDT ETHUSDT` | 否 |
 | 预览今天的日线策略 | 先运行 `python friestrader.py init`，再运行 `python friestrader.py auto` | 否 |
@@ -31,7 +34,18 @@
 
 `--continuous` 仅支持 `--submit demo`，与 `--daily` 互斥。启动后立即检查，随后每 5 分钟用已收盘日线和最新价格复查，满足条件会提交模拟订单。按 Ctrl+C 停止，不会自动平仓。轮询无法保证止损成交。
 
-现货用法见[历史回测和自动下单指南](TRADING.md)。永续的策略、账本和风控差异见[永续合约使用指南](PERPETUALS.md)。回测和自动交易不需要 Codex 或 MCP。
+现货用法见[历史回测和自动下单指南](TRADING.md)。增强策略、退出限额及回测对照见[永续合约使用指南](PERPETUALS.md)。历史回测无需 Codex 或 MCP。
+
+## 美股收盘日报
+
+运行 `python friestrader.py report` 只生成日报。若希望程序在没有交易任务时也每天更新，运行 `python friestrader.py report --daily` 并保持前台进程运行。启动时先检查当前批次，此后每天北京时间 08:00 开始生成，不安装系统定时任务。使用 `auto --daily` 或 Demo `--continuous` 时程序会在跨日时自行启动日报，无需另开日报进程。
+
+- 现货和永续的 A、B、`paper` 及 `auto`（预览、Demo、主网）共享 `.friestrader/us-close/YYYY-MM-DD.json` 和同名 Markdown。每个 UTC 自然日对应一个北京时间 08:00 批次。08:00 前复用上一批次。报告标题另列最近已结束的美东交易日，按 [NYSE 交易日历](https://www.nyse.com/trade/hours-calendars) 校验 2025–2028 年。离线示例、回测、查询、对账和杠杆同步跳过日报。
+- 首次运行通过 [Codex CLI](https://developers.openai.com/codex/noninteractive/) 联网，约消耗一次研究任务的模型用量。使用[中文模板](US_CLOSE_PROMPT.md)和永续自选代码，不传账户、持仓、密钥或订单。A、B 原有的研究和复核调用另计。程序在临时目录禁用命令、插件、应用与用户配置，校验 16 节、日期、来源链接格式、风险等级和分值。链接内容和分析结论仍需人工核实。
+- 有持仓时，持续模拟会先检查风险。看到“日报生成中”时，相关美股暂缓新开仓，下一轮会重新检查缓存。若生成失败，`.friestrader/us-close/YYYY-MM-DD.error.txt` 记录脱敏错误，五分钟轮询不会反复调用模型。用 `python friestrader.py report --retry` 显式重试失败的批次。已有有效 JSON 时即使加此参数也不会重新调用。当天新增的股票若不在日报中，等下一批次再筛选。
+- **日报只能限制美股永续新仓、调整候选顺序。** 市场或个股高风险、日报不可用或缺少对应个股来源时，暂停相关美股开仓。技术方向、仓位、杠杆、白名单和退出由程序控制。加密货币和商品不使用股票评分。现货只触发共享日报，不等待美股分析。
+- 永续增强策略的技术分、日报倾向分和[综合分](PERPETUALS.md)均为 −100 至 +100。Codex 根据公开证据直接给出整数倾向分。综合分按**技术 70%、日报倾向 30%**计算。技术方向为观望时，日报不能触发开仓。
+- 新日报的 JSON 含 `bias_scale: 100`。若遇到旧版十分制缓存，程序保留原件并暂停相关美股新仓。运行 `python friestrader.py report --retry` 可按新分制重新评估，成功后替换当天的 JSON 和 Markdown。当天已有有效百分制日报时仍直接复用。
 
 ## 快速开始
 
@@ -41,7 +55,7 @@
 python friestrader.py demo
 ```
 
-使用 MCP 需要 Node.js 20.6+ 和 pnpm。建议使用支持系统环境代理的 Node.js 24。执行 A、B 还需要 [Codex CLI](https://developers.openai.com/codex/cli)。如果本机没有登录 Codex，请先执行 `codex login`。CLI 使用本机 Codex 授权，运行 A 和 B 会消耗模型用量。
+使用 MCP 需要 Node.js 20.6+ 和 pnpm。建议使用支持系统环境代理的 Node.js 24。执行 A、B 和生成日报还需要 [Codex CLI](https://developers.openai.com/codex/cli)。如果本机没有登录 Codex，请先执行 `codex login`。CLI 使用本机 Codex 授权并消耗模型用量。
 
 ```powershell
 pnpm install --frozen-lockfile --ignore-scripts
@@ -176,12 +190,31 @@ Codex 会处理任务输入和模拟快照，文件虽保存在本机，模型�
 - **运行锁存在**：先核对 `.friestrader/running.lock` 内的进程号，确认没有任务运行后再清除异常退出遗留的锁。
 - **切换旧版本**：原股票平台的配置和成交记录不兼容。请保留原始备份并使用全新的本地状态目录，避免把真实交易记录当作模拟输入。
 
-## 验证
+## 本地文件与验证
+
+| 目录 | 用途 |
+|---|---|
+| `.cache/python/` | 启动器和离线演示的 Python 字节码缓存，内部路径由 Python 生成 |
+| `.test/logs/` | 按下方 PowerShell 命令保存的单元测试日志 |
+| `.test/backtests/spot/`、`.test/backtests/linear/` | 按市场和 UTC 时间分组的回测报告、参数和 CSV 数据 |
+| `.friestrader/` | 运行配置、账本、交易日志和美股日报 |
+
+`.cache/` 和 `.test/` 已加入 Git 忽略列表。测试源码保留在 `tests/`。之前的回测目录如已移到 `.test/backtests/`，请用新路径运行 `compare` 或指定 `--csv`。
 
 ```powershell
-python -m unittest discover -s tests -v
+python -B -m unittest discover -s tests -v
 python examples/offline.py --json
 python friestrader.py backtest --demo
+```
+
+需要同时保留测试日志时，在项目根目录运行以下命令。每次运行都会使用新的文件名。
+
+```powershell
+New-Item -ItemType Directory -Path .test/logs -Force | Out-Null
+$log = ".test/logs/unittest-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').log"
+python -B -m unittest discover -s tests -v 2>&1 | ForEach-Object {
+    if ($_ -is [string]) { $_ } else { $_.Exception.Message }
+} | Tee-Object -FilePath $log
 ```
 
 离线测试使用虚构行情、模拟的模型输出与隔离的交易接口，无需真实账户。`probe` 单独验证 MCP 公开行情，`auto` 可单独预览日线策略。
